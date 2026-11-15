@@ -16,9 +16,23 @@ GUI from this environment). Likely candidates to check first when picking this b
   `NSLog` in `toggleExpand`; reproduce and check `log show --predicate 'process ==
   "ClaudeSessionsMonitor"'` to confirm.
 - Whether it's actually the same underlying issue as the "click directly on the window" request
-  (2026-11-15, see git log on `main`) — a floating `NSPanel` with `.nonactivatingPanel` style may
-  need a click-delivery fix (`acceptsFirstMouse`) for *every* button to register reliably on the
-  first click, not just this one. If that fix (already on `main`) turns out to also fix collapse,
-  rebasing this branch on top of `main` may be all that's needed.
+  (2026-11-15) — `main` now has an `acceptsFirstMouse`/`becomesKeyOnlyIfNeeded` fix so every
+  button registers on the first click even when the panel isn't key, confirmed working for
+  approve/mode/jump. Rebase this branch onto `main` and retest collapse *first*, before digging
+  further — it may already be fixed for free.
 
 To resume: `git checkout feature/live-agent-view`, rebase onto latest `main`, retest.
+
+## Keyboard navigation
+
+Right now every action (approve, mode switch, rename, jump) requires a mouse click. Add keyboard
+support so the panel is usable without reaching for the mouse:
+- Arrow keys (or Tab) to move focus between session cards.
+- Enter/Return or number keys `1`–`4` to pick an approval option on the focused/topmost card
+  (same idea noted as "optional" in `docs/DESIGN.md`'s approval block spec — guard against a
+  stray keypress approving something unintended, e.g. only when the panel is key and a card is
+  clearly focused).
+- Esc to cancel the focused approval.
+- A visible focus ring/highlight on the focused card so it's clear where keyboard input goes.
+- Decide whether this requires the panel to become key (conflicts with the "never steals focus"
+  design) or can work via a global hotkey while the panel is just frontmost.
