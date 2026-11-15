@@ -1,5 +1,15 @@
 # TODO
 
+## Minor: `--dump`/e2e flakes on `wrapped` under heavy redraw
+
+The one-shot `ClaudeSessionsMonitor --dump` (and the e2e test using it) occasionally reports
+`wrapped=false` for a session that's actively mid-response (heavy PTY redraw traffic), even though
+`mode`/`activity` still come through correctly via the hook-event fallback. Looks like the shim's
+request socket occasionally doesn't answer within the 400 ms `ShimClient.send` timeout while busy
+copying a fast output stream. Doesn't affect the real running app (it just retries every 1 s), only
+this single-shot diagnostic path. If it keeps showing up: bump `CSM_DUMP_SECONDS` in the e2e test,
+or have `--dump`/`refresh()` retry once before giving up.
+
 ## See what an agent is doing (live plain-text view)
 
 Click a session card to expand it into a scrolling plain-text dump of its current terminal

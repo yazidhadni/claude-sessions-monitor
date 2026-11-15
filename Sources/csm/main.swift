@@ -34,6 +34,8 @@ default:
       csm screen <claude-pid>        print what a wrapped session's screen shows (debug)
       csm ctl <claude-pid> mode <default|acceptEdits|plan|auto>
       csm ctl <claude-pid> answer <n> | cancel | rename <name>
+      csm ctl <claude-pid> answertext <n> <text>   # the option's "Type something." entry
+      csm ctl <claude-pid> raw <text>              # debug: send raw keys, no guard
       csm hook                       hook handler (called by Claude Code)
 
     When invoked as `claude`, csm wraps the real Claude Code in a PTY.

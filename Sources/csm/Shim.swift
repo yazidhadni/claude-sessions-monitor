@@ -83,6 +83,15 @@ final class PTYSession {
     // Delayed key writes (so a command + Enter isn't taken as a paste).
     private var scheduled: [(due: Double, bytes: [UInt8])] = []
 
+    // Some menus (AskUserQuestion-style) only move the highlight on a digit key and need a
+    // separate Enter to confirm; permission-style menus confirm on the digit alone. Rather than
+    // guess which kind it is, watch for the highlight actually landing on the pressed option and
+    // only then send Enter — so a menu that already confirmed (and moved on to something else,
+    // e.g. the normal input box) never gets an unsolicited Enter that could submit stray text.
+    private var pendingConfirm: (title: String, option: Int, attempts: Int)?
+    private var lastConfirmCheck = 0.0
+    private static let maxConfirmAttempts = 8
+
     init(real: String, args: [String]) {
         self.real = real
         self.args = args
@@ -130,7 +139,7 @@ final class PTYSession {
             if listenFd >= 0 { fds.append(pollfd(fd: listenFd, events: Int16(POLLIN), revents: 0)) }
             for fd in clients.keys { fds.append(pollfd(fd: fd, events: Int16(POLLIN), revents: 0)) }
 
-            let timeout: Int32 = (modeTarget != nil || !scheduled.isEmpty) ? 50 : 1000
+            let timeout: Int32 = (modeTarget != nil || pendingConfirm != nil || !scheduled.isEmpty) ? 50 : 1000
             let ready = poll(&fds, nfds_t(fds.count), timeout)
             if ready < 0 && errno != EINTR { finish(status: nil) }
 
@@ -147,6 +156,7 @@ final class PTYSession {
             }
             runScheduled()
             tickModeSwitch()
+            tickPendingConfirm()
         }
     }
 
@@ -169,8 +179,9 @@ final class PTYSession {
     private func readStdin(_ buffer: inout [UInt8]) {
         let n = read(0, &buffer, buffer.count)
         if n > 0 {
-            // The person at the keyboard always wins over an app-driven mode switch.
+            // The person at the keyboard always wins over an app-driven mode switch or confirm-chase.
             modeTarget = nil
+            pendingConfirm = nil
             buffer.withUnsafeBytes { writeAll(master, UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
         } else if n == 0 || (errno != EINTR && errno != EAGAIN) {
             stdinOpen = false
@@ -329,10 +340,18 @@ final class PTYSession {
             // answered in the terminal, nothing is typed.
             guard let menu = state.menu else { return fail("no prompt on screen") }
             if let expected = request.expectTitle, expected != menu.title { return fail("prompt changed") }
-            guard let option = request.option, menu.options.contains(where: { $0.number == option }) else {
+            guard let option = menu.options.first(where: { $0.number == request.option }) else {
                 return fail("unknown option")
             }
-            sendKeys(String(option))
+            sendKeys(String(option.number))
+            if !option.isFreeTextEntry {
+                // If this is a menu that only highlights on a digit (not one that confirms
+                // immediately, like a permission prompt), chase it with Enter once the highlight lands.
+                pendingConfirm = (menu.title, option.number, 0)
+                lastConfirmCheck = Date().timeIntervalSince1970
+            }
+            // The free-text entry: just navigate there and stop. Typing (op .answerText) comes next;
+            // auto-confirming here would submit an empty answer, which Claude Code treats as "declined".
             return ShimResponse(ok: true, state: state, claudePid: child)
 
         case .cancel:
@@ -354,6 +373,19 @@ final class PTYSession {
             lastModeKey = 0
             return ShimResponse(ok: true, state: state, claudePid: child)
 
+        case .answerText:
+            guard let menu = state.menu else { return fail("no prompt on screen") }
+            if let expected = request.expectTitle, expected != menu.title { return fail("prompt changed") }
+            guard let option = request.option, menu.selected == option,
+                  menu.options.first(where: { $0.number == option }) != nil
+            else { return fail("not on the free-text entry — select it first") }
+            guard let text = request.text, !text.isEmpty,
+                  !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+            else { return fail("invalid text") }
+            sendKeys(text)
+            schedule(after: 0.25, Keys.enter)
+            return ShimResponse(ok: true, state: state, claudePid: child)
+
         case .command:
             guard let text = request.text, text.hasPrefix("/"),
                   !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
@@ -361,6 +393,11 @@ final class PTYSession {
             guard state.menu == nil, state.inputEmpty else { return fail("input box busy") }
             sendKeys(text)
             schedule(after: 0.25, Keys.enter)
+            return ShimResponse(ok: true, state: state, claudePid: child)
+
+        case .rawKeys:
+            guard let text = request.text else { return fail("missing text") }
+            sendKeys(text)
             return ShimResponse(ok: true, state: state, claudePid: child)
         }
     }
@@ -397,5 +434,26 @@ final class PTYSession {
         sendKeys(Keys.shiftTab)
         modeSteps += 1
         lastModeKey = now
+    }
+
+    private func tickPendingConfirm() {
+        guard let pending = pendingConfirm else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastConfirmCheck >= 0.12 else { return }
+        lastConfirmCheck = now
+        let state = ScreenAnalysis.analyze(screen.lines())
+        guard let menu = state.menu, menu.title == pending.title else {
+            // The menu is gone: the digit alone already confirmed it (permission-prompt style).
+            pendingConfirm = nil
+            return
+        }
+        if menu.selected == pending.option {
+            // Highlight landed on our option but nothing confirmed it yet: press Enter.
+            sendKeys(Keys.enter)
+            pendingConfirm = nil
+            return
+        }
+        pendingConfirm!.attempts += 1
+        if pendingConfirm!.attempts >= PTYSession.maxConfirmAttempts { pendingConfirm = nil }
     }
 }

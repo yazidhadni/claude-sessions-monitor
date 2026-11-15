@@ -180,5 +180,68 @@ do {
     check(obj?.keys.count == 1, "settings contain only hooks")
 }
 
+
+// MARK: AskUserQuestion-style menus (an extra divider before a trailing "Chat about this" entry,
+// and digit keys that only move the highlight instead of confirming immediately)
+
+do {
+    let screen = render(["askq_00_start", "askq_01_menu"])
+    let state = ScreenAnalysis.analyze(screen.lines())
+    check(state.menu != nil, "AskUserQuestion menu detected\n" + screen.lines().joined(separator: "\n"))
+    if let menu = state.menu {
+        check(menu.title.lowercased().contains("cach"), "menu title: \(menu.title)")
+        check(menu.options.count == 5, "5 options incl. Type something / Chat about this: \(menu.options)")
+        check(menu.options.map(\.number) == [1, 2, 3, 4, 5], "options numbered 1...5: \(menu.options.map(\.number))")
+        check(menu.options.last?.label == "Chat about this", "trailing option after the divider: \(menu.options.last as Any)")
+        check(menu.options[3].label == "Type something.", "type-something option: \(menu.options[3])")
+        check(menu.selected == 1, "first option selected by default: \(menu.selected as Any)")
+    }
+
+    let selected = render(["askq_00_start", "askq_01_menu", "askq_02_type_something_selected"])
+    let selectedState = ScreenAnalysis.analyze(selected.lines())
+    check(selectedState.menu?.selected == 4, "highlight moved to Type something: \(selectedState.menu?.selected as Any)")
+    check(selectedState.menu != nil, "still a menu, not yet confirmed (digit alone didn't confirm)")
+
+    let typing = render(["askq_00_start", "askq_01_menu", "askq_02_type_something_selected", "askq_03_typing"])
+    let typingState = ScreenAnalysis.analyze(typing.lines())
+    check(typingState.menu?.options.first { $0.number == 4 }?.label == "In-memory, write-through caching",
+          "typed text replaces the Type-something option's label live: \(typingState.menu?.options as Any)")
+
+    let after = render(["askq_00_start", "askq_01_menu", "askq_02_type_something_selected", "askq_03_typing", "askq_04_after_confirm"])
+    let afterLines = after.lines()
+    let afterState = ScreenAnalysis.analyze(afterLines)
+    check(afterState.menu?.title != "Cache backend pick?", "original menu confirmed/dismissed, not still showing: \(afterState.menu?.title as Any)")
+    check(afterLines.contains { $0.contains("In-memory, write-through caching") },
+          "the typed free-text answer was actually submitted to Claude")
+}
+
+// MARK: Renamed session — the input box's top rule embeds the session name
+// ("──── test-fixture-name ─"), which must not stop it being recognized as a rule.
+
+do {
+    let r = render(["named_00_start", "named_01_renamed"])
+    let state = ScreenAnalysis.analyze(r.lines())
+    check(state.inputEmpty, "input box still detected right after /rename: \(state.inputText as Any)")
+    check(state.mode == .manual, "mode still detected after /rename")
+
+    let afterReply = render(["named_00_start", "named_01_renamed", "named_02_after_reply"])
+    let replyState = ScreenAnalysis.analyze(afterReply.lines())
+    check(replyState.inputEmpty, "input box still detected after a reply on a renamed session: \(replyState.inputText as Any)")
+
+    // Same input-box shape as the "Input box" test above, but with the named top rule.
+    let namedRuleLines = [
+        "  some output",
+        "──────────────────────────────────────────── test-fixture-name ─",
+        "❯ fix the bug",
+        String(repeating: "─", count: 40),
+        "  ⏸ manual mode on",
+    ]
+    check(ScreenAnalysis.analyze(namedRuleLines).inputText == "fix the bug",
+          "input box detected with a named top rule: \(ScreenAnalysis.analyze(namedRuleLines).inputText as Any)")
+
+    let ordinaryLongLine = ["This line just happens to be a fairly long sentence of plain conversation text."]
+    check(ScreenAnalysis.analyze(ordinaryLongLine).inputText == nil, "ordinary long text is not mistaken for a rule")
+}
+
 print("\n\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

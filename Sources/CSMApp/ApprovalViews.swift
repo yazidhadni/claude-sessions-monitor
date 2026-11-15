@@ -41,6 +41,10 @@ struct ApprovalBlock: View {
     let menu: PromptMenu
     let onSelect: (Int) -> Void
     let onCancel: () -> Void
+    let onSubmitText: (Int, String) -> Void
+    @State private var typingOption: Int?
+    @State private var draftText = ""
+    @FocusState private var draftFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -48,17 +52,36 @@ struct ApprovalBlock: View {
             if !menu.context.isEmpty { CommandWell(context: menu.context) }
             VStack(spacing: 4) {
                 ForEach(menu.options, id: \.number) { option in
-                    Button { onSelect(option.number) } label: {
-                        OptionLabel(option: option, selected: menu.selected == option.number)
+                    if typingOption == option.number {
+                        FreeTextRow(text: $draftText, focused: $draftFocused) {
+                            let answer = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !answer.isEmpty else { return }
+                            onSubmitText(option.number, answer)
+                            typingOption = nil
+                        }
+                    } else {
+                        Button {
+                            onSelect(option.number)
+                            if option.isFreeTextEntry {
+                                draftText = ""
+                                typingOption = option.number
+                                draftFocused = true
+                            }
+                        } label: {
+                            OptionLabel(option: option, selected: menu.selected == option.number)
+                        }
+                        .buttonStyle(OptionButtonStyle(kind: OptionKind(option)))
+                        .help(option.label)
+                        .accessibilityLabel("Option \(option.number): \(option.label)")
                     }
-                    .buttonStyle(OptionButtonStyle(kind: OptionKind(option)))
-                    .help(option.label)
-                    .accessibilityLabel("Option \(option.number): \(option.label)")
                 }
             }
             HStack {
                 Spacer()
-                Button(action: onCancel) {
+                Button {
+                    typingOption = nil
+                    onCancel()
+                } label: {
                     HStack(spacing: 5) {
                         Text("esc").font(Typo.keycap)
                             .padding(.horizontal, 4).frame(height: 16)
@@ -146,6 +169,31 @@ struct OptionLabel: View {
         .frame(height: 26)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
+    }
+}
+
+/// Replaces an option row once its "Type something." entry is selected: a live text field,
+/// matching the row's height so the list doesn't jump. Return submits; the row stays focused
+/// until it does, same as Claude Code's own inline editing for this entry.
+struct FreeTextRow: View {
+    @Binding var text: String
+    var focused: FocusState<Bool>.Binding
+    let onSubmit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "pencil.line").font(.system(size: 10)).foregroundColor(Theme.amber)
+                .frame(width: 16)
+            TextField("Type your answer…", text: $text, onCommit: onSubmit)
+                .textFieldStyle(.plain)
+                .font(Typo.option).foregroundColor(Theme.textPrimary)
+                .focused(focused)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 26)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Theme.well))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.amber.opacity(0.4), lineWidth: 1))
     }
 }
 

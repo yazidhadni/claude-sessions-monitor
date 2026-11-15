@@ -59,11 +59,17 @@ enum Doctor {
         case "answer":
             guard args.count > 2, let n = Int(args[2]) else { print("missing option number"); exit(2) }
             request = ShimRequest(op: .answer, option: n, expectTitle: title)
+        case "answertext":
+            guard args.count > 3, let n = Int(args[2]) else { print("missing option number / text"); exit(2) }
+            request = ShimRequest(op: .answerText, option: n, expectTitle: title, text: args[3...].joined(separator: " "))
         case "cancel":
             request = ShimRequest(op: .cancel, expectTitle: title)
         case "rename":
             guard args.count > 2 else { print("missing name"); exit(2) }
             request = ShimRequest(op: .command, text: "/rename " + args[2...].joined(separator: " "))
+        case "raw":
+            guard args.count > 2 else { print("missing text"); exit(2) }
+            request = ShimRequest(op: .rawKeys, text: args[2...].joined(separator: " "))
         default:
             print("unknown command \(args[1])")
             exit(2)

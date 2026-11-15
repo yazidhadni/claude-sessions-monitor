@@ -15,6 +15,11 @@ public struct ShimRequest: Codable {
         case setMode
         /// Type a slash command + Enter, only if the input box is visible and empty.
         case command
+        /// Type a free-text answer into a menu's "Type something." entry + Enter, only if that
+        /// entry is the one currently highlighted (reached via .answer first).
+        case answerText
+        /// Diagnostics only: send raw bytes with no guard at all. Not used by the app.
+        case rawKeys
     }
 
     public var op: Op

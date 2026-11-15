@@ -298,7 +298,10 @@ struct SessionCard: View {
                 error = store.answer(session, option: option)
             } onCancel: {
                 error = store.cancel(session)
+            } onSubmitText: { option, text in
+                error = store.answerText(session, option: option, text: text)
             }
+            .id(menu.title)  // a new question resets any in-progress "Type something" text field
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.pendingApproval ?? "Needs approval")

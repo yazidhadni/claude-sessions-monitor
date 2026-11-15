@@ -214,6 +214,51 @@ def main():
         code, out = csm(env, "ctl", str(pid), "answer", "1")
         check(code != 0, f"second answer refused (prompt gone): {out.strip()}")
 
+        print("• AskUserQuestion-style menu (digit only highlights, needs a confirm Enter)")
+        term.send(
+            b"I need to pick a timeout value for this HTTP client: 5s, 10s, or 30s. "
+            b"Use the AskUserQuestion tool to ask me which one, with exactly those 3 options."
+        )
+        term.pump(1.5)
+        term.send(b"\r")
+        st = wait_for(lambda: (lambda s: s if s.get("menu") else None)(state(env, pid)), 90, term) or {}
+        menu = st.get("menu") or {}
+        check(len(menu.get("options", [])) >= 4, f"menu has the 3 real options plus Type something / Chat: {menu}")
+        free_text = next((o for o in menu.get("options", []) if o.get("label") == "Type something."), None)
+        check(free_text is not None, f"a free-text entry is offered: {menu.get('options')}")
+        code, out = csm(env, "ctl", str(pid), "answer", "1")
+        check(code == 0, f"answer 1 accepted: {out.strip()}")
+        done = wait_for(lambda: state(env, pid).get("menu") is None, 15, term)
+        check(done is not None, "menu auto-confirmed with a follow-up Enter (not left just highlighted)")
+        check(wait_for(lambda: b"5s" in term.out[-20000:] or "→".encode() in term.out[-20000:], 30, term) is not None,
+              "the answer was actually submitted to Claude")
+
+        print("• AskUserQuestion free-text answer (\"Type something.\")")
+        term.send(
+            b"I need to pick a retry count for this HTTP client: 1, 3, or 5 retries. "
+            b"Use the AskUserQuestion tool to ask me which one, with exactly those 3 options."
+        )
+        term.pump(1.5)
+        term.send(b"\r")
+        st = wait_for(lambda: (lambda s: s if s.get("menu") else None)(state(env, pid)), 90, term) or {}
+        menu = st.get("menu") or {}
+        free_text = next((o for o in menu.get("options", []) if o.get("label") == "Type something."), None)
+        check(free_text is not None, f"free-text entry found: {menu.get('options')}")
+        n = free_text["number"] if free_text else 0
+        code, out = csm(env, "ctl", str(pid), "answer", str(n))
+        check(code == 0, f"navigated to the free-text entry: {out.strip()}")
+        navigated = wait_for(lambda: (state(env, pid).get("menu") or {}).get("selected") == n, 10, term)
+        check(navigated is not None, "highlight landed on the free-text entry without auto-confirming")
+        check(state(env, pid).get("menu") is not None, "menu still open — a stray Enter didn't submit an empty answer")
+        code, out = csm(env, "ctl", str(pid), "answertext", str(n), "exponential backoff, 7 retries")
+        check(code == 0, f"answertext accepted: {out.strip()}")
+        done = wait_for(lambda: state(env, pid).get("menu") is None, 15, term)
+        check(done is not None, "menu closed after submitting the typed answer")
+        check(wait_for(lambda: b"exponential backoff" in term.out[-20000:], 30, term) is not None,
+              "the typed free-text answer was actually submitted to Claude")
+        code, out = csm(env, "ctl", str(pid), "answertext", str(n), "too late")
+        check(code != 0, f"answertext refused once the menu is gone: {out.strip()}")
+
     print("• hook events reached the app socket")
     wait_for(lambda: any(e.get("event") == "SessionStart" for e in events), 5, term)
     kinds = sorted({e.get("event") for e in events})
@@ -229,15 +274,29 @@ def main():
     check(f"\t{name}\t" in row, "app shows the renamed session name")
 
     print("• exit")
-    term.send(b"\x03")
-    term.pump(0.5)
-    term.send(b"\x03")
-    term.pump(3)
-    try:
-        _, status = os.waitpid(term.pid, 0)
-        check(os.WIFEXITED(status), f"shim exited (code {os.WEXITSTATUS(status) if os.WIFEXITED(status) else '?'})")
-    except ChildProcessError:
-        check(True, "shim exited")
+    # Two Ctrl-C's exit Claude Code, but if the second one lands while the first's "press again"
+    # banner has already cleared (e.g. a slow reply right before this), it's just back to a normal
+    # idle prompt instead of exiting — so retry a few times before giving up and killing it, rather
+    # than blocking forever on waitpid.
+    exited = False
+    for _ in range(5):
+        term.send(b"\x03")
+        term.pump(0.4)
+        term.send(b"\x03")
+        term.pump(1.5)
+        try:
+            pid, status = os.waitpid(term.pid, os.WNOHANG)
+        except ChildProcessError:
+            exited = True
+            break
+        if pid == term.pid:
+            check(os.WIFEXITED(status), f"shim exited (code {os.WEXITSTATUS(status) if os.WIFEXITED(status) else '?'})")
+            exited = True
+            break
+    if not exited:
+        os.kill(term.pid, 9)
+        os.waitpid(term.pid, 0)
+        check(False, "shim did not exit after repeated Ctrl-C; force-killed")
     check(not os.path.exists(os.path.join(run_dir, sock)), "control socket removed")
     stop.set()
 

@@ -192,6 +192,16 @@ final class SessionStore: ObservableObject {
         return r?.ok == true ? nil : (r?.error ?? "Session not reachable")
     }
 
+    /// Submit free text into a menu's "Type something." entry. Call `answer(session, option:)` for
+    /// that entry first so it's highlighted; the shim refuses this otherwise.
+    func answerText(_ session: Session, option: Int, text: String) -> String? {
+        guard let menu = session.menu else { return "No prompt on screen" }
+        let r = ShimClient.send(claudePid: session.entry.pid,
+                                 ShimRequest(op: .answerText, option: option, expectTitle: menu.title, text: text))
+        refreshSoon()
+        return r?.ok == true ? nil : (r?.error ?? "Session not reachable")
+    }
+
     func cancel(_ session: Session) -> String? {
         let r = ShimClient.send(claudePid: session.entry.pid, ShimRequest(op: .cancel, expectTitle: session.menu?.title))
         refreshSoon()

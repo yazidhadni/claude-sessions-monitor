@@ -46,6 +46,13 @@ public struct MenuOption: Codable, Equatable {
         self.number = number
         self.label = label
     }
+
+    /// Claude Code's fixed label for the free-text entry some menus offer (e.g. AskUserQuestion).
+    /// Selecting it turns the row into a live text field: typed characters replace this label,
+    /// and Enter submits whatever was typed as the answer.
+    public static let freeTextLabel = "Type something."
+
+    public var isFreeTextEntry: Bool { label == MenuOption.freeTextLabel }
 }
 
 /// A numbered choice Claude Code is waiting on (permission prompt, plan approval, question).
@@ -90,10 +97,15 @@ public enum ScreenAnalysis {
         )
     }
 
-    /// Solid horizontal rule framing the input box: "────────".
+    /// Solid horizontal rule framing the input box: "────────". A renamed session gets its name
+    /// embedded in the top rule ("──── my-session ─"), so this tolerates a short embedded label
+    /// as long as "─" still dominates the line — real conversation text doesn't use this
+    /// box-drawing character, so even a loose density check doesn't false-positive on it.
     static func isRule(_ line: String) -> Bool {
         let t = line.trimmingCharacters(in: .whitespaces)
-        return t.count >= 20 && t.allSatisfy { $0 == "─" }
+        guard t.count >= 20 else { return false }
+        let dashes = t.filter { $0 == "─" }.count
+        return dashes == t.count || Double(dashes) / Double(t.count) >= 0.7
     }
 
     /// Mode indicator lives in the footer, below the input box's bottom rule.
@@ -154,8 +166,11 @@ public enum ScreenAnalysis {
                 if isSelected { selected = number }
                 firstOptionIndex = i
                 gap = 0
-            } else if line.trimmingCharacters(in: .whitespaces).isEmpty || (!options.isEmpty && gap < 2 && isContinuation(line)) {
-                // Blank line, or a wrapped option label.
+            } else if line.trimmingCharacters(in: .whitespaces).isEmpty || isRule(line)
+                || (!options.isEmpty && gap < 2 && isContinuation(line)) {
+                // Blank line, a wrapped option label, or a rule — AskUserQuestion-style menus
+                // (e.g. from the AskUserQuestion tool) insert a rule between the real options and
+                // a trailing "Chat about this" entry.
                 gap += 1
                 if gap > 3 { break }
             } else {
