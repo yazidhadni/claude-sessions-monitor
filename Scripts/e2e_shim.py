@@ -220,11 +220,6 @@ def main():
     check("SessionStart" in kinds, f"hook events received: {kinds}")
     check(all(e.get("claudePid") == pid for e in events), "hook events carry the claude pid")
 
-    print("• live screen (\"see what it's doing\")")
-    code, out = csm(env, "screen", str(pid))
-    lines = out.split("analysis: ", 1)[0] if "analysis: " in out else out
-    check("Claude Code" in lines, f"shim returns the real visible screen, not a stale/empty one: {lines[:80]!r}")
-
     print("• app view of the wrapped session")
     app = os.path.join(BUILD, "ClaudeSessionsMonitor.app", "Contents", "MacOS", "ClaudeSessionsMonitor")
     p = subprocess.run([app, "--dump"], env={**env, "CSM_DUMP_SECONDS": "2"}, capture_output=True, text=True, timeout=20)

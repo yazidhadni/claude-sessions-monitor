@@ -31,7 +31,6 @@ struct PanelView: View {
         .frame(minWidth: 340, idealWidth: 380, minHeight: 120, idealHeight: 320)
         .background(PanelBackground(snapshot: snapshot))
         .preferredColorScheme(.dark)
-        .environment(\.isSnapshotRendering, snapshot)
     }
 }
 
@@ -160,7 +159,6 @@ struct SessionCard: View {
     private var style: PhaseStyle { PhaseStyle(session) }
     private var isApproval: Bool { session.phase == .needsApproval }
     private var isIdle: Bool { session.phase == .idle }
-    private var isExpanded: Bool { store.expandedIds.contains(session.id) }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
 
     var body: some View {
@@ -174,11 +172,6 @@ struct SessionCard: View {
                     activityRow
                 }
                 metaRow
-                if isExpanded {
-                    LiveScreenView(lines: session.liveLines)
-                        .padding(.top, 2)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                }
                 if let error { ErrorStrip(message: error).transition(.opacity) }
             }
             .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 8)
@@ -192,7 +185,6 @@ struct SessionCard: View {
         .modifier(ApprovalGlow(active: isApproval, reduceMotion: reduceMotion))
         .animation(.easeOut(duration: 0.12), value: hover)
         .animation(.easeInOut(duration: reduceMotion ? 0.15 : 0.25), value: session.phase)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isExpanded)
         .onHover { hover = $0 }
         .help(session.wrapped ? "" : Self.viewOnlyHelp)
         .task(id: error) {
@@ -237,21 +229,6 @@ struct SessionCard: View {
             }
             Spacer(minLength: 4)
             ModeChip(session: session) { mode in error = store.setMode(session, mode) }
-            if session.wrapped {
-                Button {
-                    store.toggleExpand(session.id)
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(isExpanded ? Theme.cyan : Theme.textPrimary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .opacity(hover || isExpanded ? 1 : 0.5)
-                .help(isExpanded ? "Hide live screen" : "See what this agent is doing")
-                .accessibilityLabel(isExpanded ? "Hide live screen" : "See what this agent is doing")
-            }
             Button { error = Jump.toSession(pid: session.entry.pid) } label: {
                 Image(systemName: "arrow.up.forward.app").font(.system(size: 12, weight: .medium))
                     .foregroundColor(Theme.textPrimary)
@@ -405,60 +382,6 @@ struct EmptyState: View {
             (Text("Start ") + Text("claude").font(Typo.mono(12)) + Text(" in a terminal to see it here"))
                 .font(.system(size: 12)).foregroundColor(Theme.textTertiary)
         }
-    }
-}
-
-/// Plain-text live view of what an agent's terminal currently shows, polled ~2.5x/sec.
-/// Read-only: colors, cursor position and typing are out of scope — see docs/DESIGN.md roadmap.
-struct LiveScreenView: View {
-    let lines: [String]?
-    static let boxHeight: CGFloat = 180
-    @Environment(\.isSnapshotRendering) private var isSnapshotRendering
-
-    private var trimmed: [String] {
-        guard let lines else { return [] }
-        var end = lines.count
-        while end > 0 && lines[end - 1].isEmpty { end -= 1 }
-        return Array(lines.prefix(end))
-    }
-
-    var body: some View {
-        Group {
-            if isSnapshotRendering {
-                // ImageRenderer can't draw ScrollView content reliably: show the tail, unscrolled.
-                content(Array(trimmed.suffix(14)))
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView { content(trimmed).id("bottom") }
-                        .onChange(of: trimmed) { _, _ in
-                            withAnimation(.none) { proxy.scrollTo("bottom", anchor: .bottom) }
-                        }
-                        .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-            }
-        }
-        .frame(height: Self.boxHeight)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Theme.well))
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.hairline, lineWidth: 1))
-        .accessibilityLabel("Live terminal screen")
-    }
-
-    private func content(_ shown: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if lines == nil {
-                Text("Loading…").foregroundColor(Theme.textTertiary)
-            } else if shown.isEmpty {
-                Text("Nothing on screen").foregroundColor(Theme.textTertiary)
-            } else {
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
-                    Text(line.isEmpty ? " " : line).foregroundColor(Theme.textSecondary).lineLimit(1)
-                }
-            }
-        }
-        .font(Typo.mono(10))
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(6)
     }
 }
 

@@ -24,8 +24,6 @@ struct Session: Identifiable, Equatable {
     var branch: String?
     var displayNameOverride: String?
     var seenModes: Set<PermissionMode> = []
-    /// Full current screen, only kept for a session the user expanded ("see what it's doing").
-    var liveLines: [String]?
 
     var name: String { displayNameOverride ?? entry.name ?? URL(fileURLWithPath: entry.cwd ?? "").lastPathComponent }
     var mode: PermissionMode? { screen?.mode ?? hookMode }
@@ -57,15 +55,12 @@ struct Session: Identifiable, Equatable {
 /// Merges Claude's registry, hook events and shim screen state into `sessions`.
 final class SessionStore: ObservableObject {
     @Published private(set) var sessions: [Session] = []
-    /// Sessions the user expanded to see the live screen. Polled faster than the 1 s state refresh.
-    @Published private(set) var expandedIds: Set<String> = []
 
     private var hookState: [String: HookState] = [:]
     private var pendingNames: [String: String] = PendingNames.load()
     private var lastRenameAttempt: [String: Date] = [:]
     private var refreshing = false
     private var timer: Timer?
-    private var expandTimer: Timer?
     private let shimQueue = DispatchQueue(label: "csm.shim", attributes: .concurrent)
     let notifier = Notifier()
 
@@ -90,34 +85,6 @@ final class SessionStore: ObservableObject {
         }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.refresh() }
-        expandTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.refreshExpandedLines() }
-    }
-
-    /// Click an agent to see what it's doing: shows its full current screen, live.
-    func toggleExpand(_ id: String) {
-        if expandedIds.contains(id) {
-            expandedIds.remove(id)
-            NSLog("claude-sessions-monitor: collapsed \(id), expandedIds=\(expandedIds)")
-        } else {
-            expandedIds.insert(id)
-            refreshExpandedLines()
-            NSLog("claude-sessions-monitor: expanded \(id), expandedIds=\(expandedIds)")
-        }
-    }
-
-    private func refreshExpandedLines() {
-        guard !expandedIds.isEmpty else { return }
-        for id in expandedIds {
-            guard let session = sessions.first(where: { $0.id == id }), session.wrapped else { continue }
-            let pid = session.entry.pid
-            shimQueue.async { [weak self] in
-                let lines = ShimClient.send(claudePid: pid, ShimRequest(op: .lines), timeoutMs: 400)?.lines
-                DispatchQueue.main.async {
-                    guard let self, let idx = self.sessions.firstIndex(where: { $0.id == id }) else { return }
-                    self.sessions[idx].liveLines = lines
-                }
-            }
-        }
     }
 
     // MARK: - Hooks
@@ -199,8 +166,7 @@ final class SessionStore: ObservableObject {
                 pendingApproval: h.pendingApproval,
                 branch: Git.branch(for: entry.cwd),
                 displayNameOverride: pendingNames[entry.sessionId],
-                seenModes: previous[entry.sessionId]?.seenModes ?? [],
-                liveLines: previous[entry.sessionId]?.liveLines
+                seenModes: previous[entry.sessionId]?.seenModes ?? []
             )
             if let m = s.mode { s.seenModes.insert(m) }
             next.append(s)
@@ -214,7 +180,6 @@ final class SessionStore: ObservableObject {
         hookState = hookState.filter { id, state in
             liveIds.contains(id) || (state.lastEventAt.map { Date().timeIntervalSince($0) < 60 } ?? false)
         }
-        if !expandedIds.isSubset(of: liveIds) { expandedIds.formIntersection(liveIds) }
         if sessions != next { sessions = next }
     }
 

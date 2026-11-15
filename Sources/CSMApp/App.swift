@@ -40,6 +40,15 @@ final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+/// Hosts the SwiftUI content so every click — including the very first one after the panel lost
+/// focus to another app — reaches a button immediately. Without this, a `.nonactivatingPanel`'s
+/// first click is normally consumed just to bring the window forward (standard AppKit behavior
+/// for a background window), and approving a permission prompt would need two clicks: one to
+/// "wake" the panel, a second to actually press the button.
+final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = SessionStore()
     private var statusItem: NSStatusItem!
@@ -81,7 +90,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.collectionBehavior = [.managed]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: PanelView(store: store) { [weak self] in self?.panel.orderOut(nil) })
+        // A button click still works without the panel becoming key; only a control that actually
+        // needs keyboard focus (the rename field) brings it key. Paired with acceptsFirstMouse
+        // above so a single click both delivers to the button *and* never has to "wake" the panel.
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.contentView = ClickThroughHostingView(rootView: PanelView(store: store) { [weak self] in self?.panel.orderOut(nil) })
         if !panel.setFrameUsingName("ClaudeSessionsPanel") { positionTopRight() }
         panel.setFrameAutosaveName("ClaudeSessionsPanel")
         panel.orderFrontRegardless()

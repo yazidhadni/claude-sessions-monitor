@@ -9,9 +9,8 @@ enum DesignSnapshot {
     static func render(to path: String) -> Never {
         let store = SessionStore()
         store.loadPreview(samples())
-        store.toggleExpand("s2")  // preview the "see what it's doing" live view on orders-api
         let view = PanelView(store: store, snapshot: true) {}
-            .frame(width: 380, height: 1040)
+            .frame(width: 380, height: 860)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
         guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
@@ -50,13 +49,7 @@ enum DesignSnapshot {
                     branch: "APP-1536-chk"),
             Session(entry: entry(2, "orders-api", "busy", cwd: "\(home)/Desktop/studio/webshop-ui", minutesAgo: 4.2),
                     wrapped: true, screen: ScreenState(mode: .acceptEdits, inputText: ""),
-                    activity: "Editing core/models.py", branch: "feat/orders-api",
-                    liveLines: [
-                        "⏺ Reading backend/contracts/models.py", "",
-                        "⏺ Edit(backend/contracts/models.py)", "  ⎿ Added warranty FK to FolderWarranty", "",
-                        "⏺ Running uv run ruff check .", "  ⎿ All checks passed", "",
-                        "✻ Editing core/models.py…",
-                    ]),
+                    activity: "Editing core/models.py", branch: "feat/orders-api"),
             Session(entry: entry(3, "auto-refactor", "busy", cwd: "\(home)/Desktop/studio/webshop-ui/backend", minutesAgo: 1.5),
                     wrapped: true, screen: ScreenState(mode: .auto, inputText: ""),
                     activity: "Running uv run pytest -q", branch: "APP-1601-rules"),

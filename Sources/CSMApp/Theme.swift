@@ -75,19 +75,6 @@ extension View {
     }
 }
 
-/// True only for `--render` design snapshots: ImageRenderer can't draw a ScrollView's content
-/// reliably, so a couple of views fall back to a plain, non-scrolling layout in that mode.
-private struct IsSnapshotRenderingKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-extension EnvironmentValues {
-    var isSnapshotRendering: Bool {
-        get { self[IsSnapshotRenderingKey.self] }
-        set { self[IsSnapshotRenderingKey.self] = newValue }
-    }
-}
-
 enum RailKind {
     case scan       // working: light travelling down
     case solid
