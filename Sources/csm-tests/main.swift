@@ -1,0 +1,184 @@
+import CSMCore
+import Foundation
+
+// Plain assertion runner (XCTest isn't available with the Command Line Tools).
+
+var failures = 0
+var passes = 0
+
+func check(_ condition: Bool, _ message: String, file: String = #file, line: Int = #line) {
+    if condition {
+        passes += 1
+    } else {
+        failures += 1
+        print("FAIL \((file as NSString).lastPathComponent):\(line)  \(message)")
+    }
+}
+
+func fixture(_ name: String) -> Data {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/\(name).raw")
+    guard let data = try? Data(contentsOf: url) else { fatalError("missing fixture \(name)") }
+    return data
+}
+
+func render(_ names: [String], rows: Int = 40, cols: Int = 120) -> Screen {
+    let screen = Screen(rows: rows, cols: cols)
+    for name in names { screen.feed(fixture(name)) }
+    return screen
+}
+
+// MARK: Screen emulator
+
+do {
+    let s = Screen(rows: 3, cols: 10)
+    s.feed(Data("hello\r\nworld".utf8))
+    check(s.lines()[0] == "hello" && s.lines()[1] == "world", "basic CR LF: \(s.lines())")
+
+    let wrap = Screen(rows: 3, cols: 5)
+    wrap.feed(Data("abcde\r\nxy".utf8))
+    check(wrap.lines()[0] == "abcde" && wrap.lines()[1] == "xy", "deferred wrap: full line + CRLF is one line: \(wrap.lines())")
+
+    let moves = Screen(rows: 3, cols: 20)
+    moves.feed(Data("plan mode on\r\u{1B}[1Gauto".utf8))
+    check(moves.lines()[0] == "auto mode on", "partial redraw keeps unchanged cells: \(moves.lines())")
+
+    let erase = Screen(rows: 2, cols: 10)
+    erase.feed(Data("abcdef\u{1B}[3G\u{1B}[K".utf8))
+    check(erase.lines()[0] == "ab", "erase to end of line: \(erase.lines())")
+
+    let scroll = Screen(rows: 2, cols: 5)
+    scroll.feed(Data("1\r\n2\r\n3".utf8))
+    check(scroll.lines() == ["2", "3"], "scroll at bottom: \(scroll.lines())")
+
+    let wide = Screen(rows: 1, cols: 6)
+    wide.feed(Data("日本x".utf8))
+    check(wide.lines()[0] == "日本x", "wide chars take two cells: \(wide.lines())")
+}
+
+// MARK: Mode detection on real Claude Code 2.1.309 output
+
+do {
+    // Replay the Shift+Tab cycle step by step and check each footer.
+    let screen = Screen(rows: 40, cols: 120)
+    screen.feed(fixture("session_idle_start"))
+    let steps: [(String, PermissionMode)] = [
+        ("mode_manual", .manual), ("mode_accept_edits", .acceptEdits), ("mode_plan", .plan), ("mode_auto", .auto),
+    ]
+    for (name, expected) in steps {
+        screen.feed(fixture(name))
+        let mode = ScreenAnalysis.analyze(screen.lines()).mode
+        check(mode == expected, "\(name): footer mode \(mode as Any)")
+    }
+    let cycle = render(["session_mode_cycle"])
+    check(ScreenAnalysis.analyze(cycle.lines()).mode == .auto, "full cycle capture ends in auto")
+}
+
+// MARK: Permission prompt
+
+do {
+    let screen = render(["session_permission_prompt"])
+    let state = ScreenAnalysis.analyze(screen.lines())
+    check(state.menu != nil, "permission menu detected\n" + screen.lines().joined(separator: "\n"))
+    if let menu = state.menu {
+        check(menu.title == "Do you want to proceed?", "menu title: \(menu.title)")
+        check(menu.options.count == 4, "4 options: \(menu.options)")
+        check(menu.options.first?.label == "Yes", "first option Yes: \(menu.options)")
+        check(menu.selected == 1, "option 1 highlighted: \(menu.selected as Any)")
+        check(menu.context.contains { $0.contains("python3 -c") }, "context has the command: \(menu.context)")
+    }
+    check(state.inputText == nil, "no input box while prompting")
+
+    let after = render(["session_after_approve"])
+    let afterState = ScreenAnalysis.analyze(after.lines())
+    check(afterState.menu == nil, "menu gone after approving\n" + after.lines().joined(separator: "\n"))
+    check(afterState.inputText != nil, "input box back after approving")
+    check(afterState.mode == .manual, "manual mode footer after approving: \(afterState.mode as Any)")
+}
+
+// MARK: Input box
+
+do {
+    let lines = [
+        "  some output",
+        String(repeating: "─", count: 40),
+        "❯  [⧉ 1 line selected]",
+        String(repeating: "─", count: 40),
+        "  ⏸ manual mode on",
+    ]
+    let state = ScreenAnalysis.analyze(lines)
+    check(state.inputEmpty, "IDE selection chip is not typed text: \(state.inputText as Any)")
+    check(state.mode == .manual, "mode from footer")
+
+    var typed = lines
+    typed[2] = "❯ fix the bug"
+    check(ScreenAnalysis.analyze(typed).inputText == "fix the bug", "typed text detected")
+
+    let fakeFooter = ["Claude said: plan mode on is nice"] + lines
+    check(ScreenAnalysis.analyze(fakeFooter).mode == .manual, "conversation text above input box ignored")
+}
+
+// MARK: Numbered lists in answers are not menus
+
+do {
+    let lines = [
+        "⏺ Steps:",
+        "  1. Do this",
+        "  2. Do that",
+        String(repeating: "─", count: 40),
+        "❯ ",
+        String(repeating: "─", count: 40),
+    ]
+    check(ScreenAnalysis.analyze(lines).menu == nil, "numbered list without key hints is not a menu")
+}
+
+// MARK: Hook events
+
+do {
+    let payload: [String: Any] = [
+        "session_id": "abc", "hook_event_name": "PreToolUse", "permission_mode": "plan", "cwd": "/x",
+        "tool_name": "Bash", "tool_input": ["command": "pytest -q\nsecond line", "description": "run tests"],
+    ]
+    let e = HookEvent.from(payload: payload, claudePid: 42)
+    check(e?.target == "pytest -q", "bash target = first line: \(e?.target as Any)")
+    check(e?.permissionMode == "plan" && e?.claudePid == 42, "mode + pid carried")
+
+    let edit = HookEvent.summarizeTarget(tool: "Edit", input: ["file_path": "/Users/me/repo/backend/core/models.py"])
+    check(edit == "core/models.py", "file target shortened: \(edit as Any)")
+
+    let long = HookEvent.summarizeTarget(tool: "Bash", input: ["command": String(repeating: "a", count: 200)])
+    check((long?.count ?? 0) <= 80, "bash command truncated")
+
+    check(HookEvent.from(payload: ["foo": 1], claudePid: 1) == nil, "invalid payload ignored")
+    check(PermissionMode(hookValue: "manual") == .manual && PermissionMode(hookValue: "default") == .manual, "mode aliases")
+}
+
+// MARK: Registry
+
+do {
+    let dir = NSTemporaryDirectory() + "csm-registry-test-\(getpid())"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let me = getpid()
+    let json = """
+    {"pid":\(me),"sessionId":"s1","cwd":"/tmp","name":"demo","status":"waiting","waitingFor":"input needed","kind":"interactive","startedAt":1794647717652,"futureField":true}
+    """
+    FileManager.default.createFile(atPath: "\(dir)/\(me).json", contents: Data(json.utf8))
+    FileManager.default.createFile(atPath: "\(dir)/999999.json", contents: Data(#"{"pid":999999,"sessionId":"dead"}"#.utf8))
+    FileManager.default.createFile(atPath: "\(dir)/junk.json", contents: Data("not json".utf8))
+    let entries = Registry.load(directory: dir)
+    check(entries.count == 1 && entries.first?.sessionId == "s1", "only live, valid entries: \(entries.map(\.sessionId))")
+    check(entries.first?.registryStatus == .waiting, "status parsed")
+    try? FileManager.default.removeItem(atPath: dir)
+}
+
+// MARK: Hook settings
+
+do {
+    let data = HookSettings.json(csmPath: "/x/csm")
+    let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    let hooks = obj?["hooks"] as? [String: Any]
+    check(Set(hooks?.keys.map { $0 } ?? []) == Set(HookSettings.events), "all events hooked")
+    check(obj?.keys.count == 1, "settings contain only hooks")
+}
+
+print("\n\(passes) passed, \(failures) failed")
+exit(failures == 0 ? 0 : 1)
