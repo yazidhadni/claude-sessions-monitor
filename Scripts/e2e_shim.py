@@ -266,7 +266,7 @@ def main():
     check(all(e.get("claudePid") == pid for e in events), "hook events carry the claude pid")
 
     print("• app view of the wrapped session")
-    app = os.path.join(BUILD, "ClaudeSessionsMonitor.app", "Contents", "MacOS", "ClaudeSessionsMonitor")
+    app = os.path.join(BUILD, "app.noindex", "ClaudeSessionsMonitor.app", "Contents", "MacOS", "ClaudeSessionsMonitor")
     p = subprocess.run([app, "--dump"], env={**env, "CSM_DUMP_SECONDS": "2"}, capture_output=True, text=True, timeout=20)
     row = next((l for l in p.stdout.splitlines() if l.startswith(f"{pid}\t")), "")
     check("wrapped=true" in row, f"app sees session as controllable: {row}")

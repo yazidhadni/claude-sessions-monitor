@@ -70,6 +70,7 @@ final class SessionStore: ObservableObject {
         var activityAt: Date?
         var lastEventAt: Date?
         var pendingApproval: String?
+        var branch: String?
     }
 
     var approvalCount: Int { sessions.filter { $0.phase == .needsApproval }.count }
@@ -94,6 +95,7 @@ final class SessionStore: ObservableObject {
         let now = Date(timeIntervalSince1970: e.time)
         s.lastEventAt = now
         if let m = e.permissionMode.flatMap(PermissionMode.init(hookValue:)) { s.mode = m }
+        if let b = e.branch { s.branch = b }
         switch e.event {
         case "UserPromptSubmit":
             s.activity = "Thinking…"
@@ -164,7 +166,7 @@ final class SessionStore: ObservableObject {
                 activityAt: h.activityAt,
                 lastEventAt: h.lastEventAt,
                 pendingApproval: h.pendingApproval,
-                branch: Git.branch(for: entry.cwd),
+                branch: h.branch,  // from hooks: the app never reads project folders itself
                 displayNameOverride: pendingNames[entry.sessionId],
                 seenModes: previous[entry.sessionId]?.seenModes ?? []
             )
@@ -295,41 +297,6 @@ enum PendingNames {
     }
 }
 
-enum Git {
-    private static var cache: [String: (String?, Date)] = [:]
-
-    /// Current branch from .git/HEAD (walks up from cwd; supports worktrees). No subprocess.
-    static func branch(for cwd: String?) -> String? {
-        guard let cwd else { return nil }
-        if let (value, at) = cache[cwd], Date().timeIntervalSince(at) < 10 { return value }
-        let value = readBranch(cwd)
-        cache[cwd] = (value, Date())
-        return value
-    }
-
-    private static func readBranch(_ cwd: String) -> String? {
-        let fm = FileManager.default
-        var dir = URL(fileURLWithPath: cwd)
-        while dir.path != "/" {
-            let git = dir.appendingPathComponent(".git")
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: git.path, isDirectory: &isDir) {
-                var gitDir = git
-                if !isDir.boolValue, let text = try? String(contentsOf: git, encoding: .utf8),
-                   let line = text.split(separator: "\n").first, line.hasPrefix("gitdir: ")
-                {
-                    gitDir = URL(fileURLWithPath: String(line.dropFirst(8)), relativeTo: dir)
-                }
-                guard let head = try? String(contentsOf: gitDir.appendingPathComponent("HEAD"), encoding: .utf8) else { return nil }
-                let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.hasPrefix("ref: refs/heads/") { return String(trimmed.dropFirst(16)) }
-                return String(trimmed.prefix(7))
-            }
-            dir.deleteLastPathComponent()
-        }
-        return nil
-    }
-}
 
 /// Receives hook events on the app socket.
 enum HookListener {

@@ -3,7 +3,10 @@
 #   Scripts/bundle-app.sh <build-dir>
 set -euo pipefail
 OUT="$1"
-APP="$OUT/ClaudeSessionsMonitor.app"
+# Inside a *.noindex folder so Spotlight never lists this build copy: only the installed
+# ~/Applications/ClaudeSessionsMonitor.app should come up for Cmd+Space.
+APP="$OUT/app.noindex/ClaudeSessionsMonitor.app"
+rm -rf "$OUT/ClaudeSessionsMonitor.app"  # pre-.noindex location, still indexed if left behind
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$OUT/ClaudeSessionsMonitor" "$APP/Contents/MacOS/ClaudeSessionsMonitor"

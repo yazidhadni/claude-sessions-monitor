@@ -13,11 +13,13 @@ public struct HookEvent: Codable, Equatable {
     public var permissionMode: String?
     public var notificationType: String?
     public var message: String?
+    /// Git branch of `cwd`, read by the hook (which has the terminal's folder access).
+    public var branch: String?
     public var time: Double
 
     public init(sessionId: String, event: String, claudePid: Int32, cwd: String? = nil, toolName: String? = nil,
                 target: String? = nil, permissionMode: String? = nil, notificationType: String? = nil,
-                message: String? = nil, time: Double = Date().timeIntervalSince1970) {
+                message: String? = nil, branch: String? = nil, time: Double = Date().timeIntervalSince1970) {
         self.sessionId = sessionId
         self.event = event
         self.claudePid = claudePid
@@ -27,6 +29,7 @@ public struct HookEvent: Codable, Equatable {
         self.permissionMode = permissionMode
         self.notificationType = notificationType
         self.message = message
+        self.branch = branch
         self.time = time
     }
 
@@ -46,7 +49,8 @@ public struct HookEvent: Codable, Equatable {
             target: toolName.flatMap { summarizeTarget(tool: $0, input: toolInput ?? [:]) },
             permissionMode: payload["permission_mode"] as? String,
             notificationType: payload["notification_type"] as? String,
-            message: (payload["message"] as? String).map { truncate($0, 120) }
+            message: (payload["message"] as? String).map { truncate($0, 120) },
+            branch: GitBranch.read(cwd: payload["cwd"] as? String)
         )
     }
 

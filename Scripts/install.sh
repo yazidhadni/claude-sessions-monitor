@@ -7,5 +7,5 @@ cd "$(dirname "$0")/.."
 
 Scripts/build.sh release
 build/release/csm-tests
-build/release/csm install --app build/release/ClaudeSessionsMonitor.app
+build/release/csm install --app build/release/app.noindex/ClaudeSessionsMonitor.app
 open "$HOME/Applications/ClaudeSessionsMonitor.app"

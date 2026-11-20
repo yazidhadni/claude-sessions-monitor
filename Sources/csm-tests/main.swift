@@ -149,6 +149,12 @@ do {
     check((long?.count ?? 0) <= 80, "bash command truncated")
 
     check(HookEvent.from(payload: ["foo": 1], claudePid: 1) == nil, "invalid payload ignored")
+
+    // Branch comes from the hook (terminal's folder access), so the app never reads project folders.
+    let repoDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
+    let withCwd = HookEvent.from(payload: ["session_id": "s", "hook_event_name": "Stop", "cwd": repoDir], claudePid: 1)
+    check(withCwd?.branch != nil, "hook event carries the git branch of its cwd: \(withCwd?.branch as Any)")
+    check(GitBranch.read(cwd: "/") == nil, "no branch outside a repo")
     check(PermissionMode(hookValue: "manual") == .manual && PermissionMode(hookValue: "default") == .manual, "mode aliases")
 }
 
