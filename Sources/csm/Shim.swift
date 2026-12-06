@@ -73,6 +73,12 @@ final class PTYSession {
     private var screen = Screen(rows: 40, cols: 120)
     private var clients: [Int32: Data] = [:]
 
+    // For the exit log: what happened just before the session ended.
+    private let startedAt = Date()
+    private var signalsReceived: [String] = []
+    private var stdinClosedAt: Date?
+    private var lastAppAction: (op: String, at: Date)?
+
     // Closed-loop mode switch: press Shift+Tab, look at the footer, repeat.
     private var modeTarget: PermissionMode?
     private var modeSteps = 0
@@ -124,6 +130,7 @@ final class PTYSession {
         Paths.ensureDirectories()
         socketPath = Paths.shimSocket(claudePid: child)
         listenFd = UnixSocket.listen(path: socketPath) ?? -1
+        ExitLog.sweepStaleSockets()
 
         loop()
     }
@@ -185,6 +192,7 @@ final class PTYSession {
             buffer.withUnsafeBytes { writeAll(master, UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
         } else if n == 0 || (errno != EINTR && errno != EAGAIN) {
             stdinOpen = false
+            stdinClosedAt = Date()
         }
     }
 
@@ -229,7 +237,10 @@ final class PTYSession {
             switch Int32(byte) {
             case SIGWINCH: syncWindowSize()
             case SIGCHLD: reapChild()
-            case let sig: kill(child, sig)  // tab closed / terminated: pass it on, exit when Claude exits
+            case let sig:
+                // Tab closed / terminated: pass it on, exit when Claude exits.
+                signalsReceived.append(ExitLog.signalName(sig))
+                kill(child, sig)
             }
         }
     }
@@ -271,10 +282,24 @@ final class PTYSession {
 
     private func finish(status: Int32?) -> Never {
         restoreTerminal()
+        logExit(status: status)
         if !socketPath.isEmpty { unlink(socketPath) }
         guard let status else { exit(1) }
         if status & 0x7F == 0 { exit((status >> 8) & 0xFF) }
         exit(128 + (status & 0x7F))
+    }
+
+    /// One line in `exits.log`: how Claude ended and what came just before (signals, app keys).
+    private func logExit(status: Int32?) {
+        let now = Date()
+        func ago(_ d: Date) -> String { "\(Int(now.timeIntervalSince(d)))s before" }
+        var parts = ["claude=\(child)", status.map(ExitLog.describe) ?? "wrapper error (\(String(cString: strerror(errno))))",
+                     "ran \(Int(now.timeIntervalSince(startedAt)) / 60)min",
+                     "cwd=\(FileManager.default.currentDirectoryPath.replacingOccurrences(of: Paths.home, with: "~"))"]
+        if !signalsReceived.isEmpty { parts.append("wrapper received \(signalsReceived.joined(separator: ", "))") }
+        if let d = stdinClosedAt { parts.append("terminal input closed \(ago(d))") }
+        if let a = lastAppAction { parts.append("last app action: \(a.op) \(ago(a.at))") }
+        ExitLog.append(parts.joined(separator: "  "))
     }
 
     private func setRaw() {
@@ -325,6 +350,7 @@ final class PTYSession {
 
     func handle(_ request: ShimRequest) -> ShimResponse {
         let state = ScreenAnalysis.analyze(screen.lines())
+        if request.op != .state && request.op != .lines { lastAppAction = (request.op.rawValue, Date()) }
         func fail(_ message: String) -> ShimResponse {
             ShimResponse(ok: false, error: message, state: state, claudePid: child)
         }
