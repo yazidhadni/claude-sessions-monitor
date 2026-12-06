@@ -249,5 +249,17 @@ do {
     check(ScreenAnalysis.analyze(ordinaryLongLine).inputText == nil, "ordinary long text is not mistaken for a rule")
 }
 
+// MARK: Placeholder suggestion (Claude Code 2.1.33x)
+
+do {
+    func box(_ input: String) -> ScreenState {
+        ScreenAnalysis.analyze([String(repeating: "─", count: 40), input, String(repeating: "─", count: 40),
+                                "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent"])
+    }
+    check(box("❯ Try \"edit tasks.py to…\"").inputEmpty, "placeholder suggestion counts as an empty input box")
+    check(box("❯ Try \"edit tasks.py\" please").inputText == "Try \"edit tasks.py\" please", "real text starting with Try is kept")
+    check(box("❯ Try \"edit tasks.py to…\"").mode == .auto, "mode read with the agents chip in the footer")
+}
+
 print("\n\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

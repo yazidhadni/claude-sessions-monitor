@@ -78,6 +78,7 @@ final class PTYSession {
     private var signalsReceived: [String] = []
     private var stdinClosedAt: Date?
     private var lastAppAction: (op: String, at: Date)?
+    private var lastEpipe: String?
 
     // Closed-loop mode switch: press Shift+Tab, look at the footer, repeat.
     private var modeTarget: PermissionMode?
@@ -203,6 +204,7 @@ final class PTYSession {
             let n = write(fd, p, left)
             if n < 0 {
                 if errno == EINTR || errno == EAGAIN { continue }
+                if errno == EPIPE { lastEpipe = fd == 1 ? "terminal" : fd == master ? "claude pty" : "fd \(fd)" }
                 return
             }
             left -= n
@@ -226,7 +228,9 @@ final class PTYSession {
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         }
-        for sig in [SIGWINCH, SIGCHLD, SIGHUP, SIGTERM, SIGINT, SIGQUIT] {
+        // SIGPIPE too: its default action kills the wrapper silently (no log, no crash report),
+        // which takes the Claude session down with it. Writes then just fail with EPIPE.
+        for sig in [SIGWINCH, SIGCHLD, SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGPIPE] {
             signal(sig, signalHandler)
         }
     }
@@ -237,6 +241,9 @@ final class PTYSession {
             switch Int32(byte) {
             case SIGWINCH: syncWindowSize()
             case SIGCHLD: reapChild()
+            case SIGPIPE:
+                // Not Claude's business: keep running, but leave a trace of where it came from.
+                ExitLog.append("claude=\(child)  wrapper got SIGPIPE (ignored, session kept)\(lastEpipe.map { "  write to \($0) failed" } ?? "")")
             case let sig:
                 // Tab closed / terminated: pass it on, exit when Claude exits.
                 signalsReceived.append(ExitLog.signalName(sig))
@@ -281,6 +288,7 @@ final class PTYSession {
     }
 
     private func finish(status: Int32?) -> Never {
+        resetTerminalModes()
         restoreTerminal()
         logExit(status: status)
         if !socketPath.isEmpty { unlink(socketPath) }
@@ -300,6 +308,16 @@ final class PTYSession {
         if let d = stdinClosedAt { parts.append("terminal input closed \(ago(d))") }
         if let a = lastAppAction { parts.append("last app action: \(a.op) \(ago(a.at))") }
         ExitLog.append(parts.joined(separator: "  "))
+    }
+
+    /// Turn off what Claude may have switched on in the terminal (mouse reporting, bracketed paste,
+    /// focus events, kitty keyboard, hidden cursor). Claude does this itself on a clean exit; after an
+    /// abrupt end the terminal would otherwise keep typing mouse coordinates into the shell.
+    private func resetTerminalModes() {
+        guard isatty(1) == 1 else { return }
+        let reset = "\u{1B}[?1000l\u{1B}[?1002l\u{1B}[?1003l\u{1B}[?1005l\u{1B}[?1006l\u{1B}[?1015l"
+            + "\u{1B}[?1004l\u{1B}[?2004l\u{1B}[<u\u{1B}[?25h"
+        Array(reset.utf8).withUnsafeBytes { writeAll(1, $0) }
     }
 
     private func setRaw() {

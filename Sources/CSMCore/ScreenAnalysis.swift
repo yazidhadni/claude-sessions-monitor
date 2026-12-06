@@ -135,9 +135,16 @@ public enum ScreenAnalysis {
             if optionMatch(first) != nil { continue }
             var text = body.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
             text.removeFirst()  // "❯"
-            return stripHints(text).trimmingCharacters(in: .whitespacesAndNewlines)
+            let typed = stripHints(text).trimmingCharacters(in: .whitespacesAndNewlines)
+            return isPlaceholder(typed) ? "" : typed
         }
         return nil
+    }
+
+    /// Dimmed suggestion Claude Code (2.1.33x+) shows in an empty input box: `Try "edit tasks.py to…"`.
+    /// The screen keeps no colors, so it's recognized by shape.
+    static func isPlaceholder(_ text: String) -> Bool {
+        text.range(of: #"^Try "[^"\n]*"$"#, options: .regularExpression) != nil
     }
 
     /// Remove chips Claude draws inside the input box that are not typed text (e.g. "[⧉ 1 line selected]").

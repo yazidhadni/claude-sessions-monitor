@@ -153,9 +153,13 @@ final class SessionStore: ObservableObject {
     }
 
     private func publish(entries: [RegistryEntry], screens: [Int32: ScreenState]) {
-        let previous = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+        let previous = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var next: [Session] = []
-        for entry in entries {
+        // The same session can briefly be registered by two processes (`claude -r` while the old one
+        // is still closing): keep only the newest, session ids must stay unique.
+        var seen: Set<String> = []
+        let newestFirst = entries.sorted { ($0.startedAt ?? 0) > ($1.startedAt ?? 0) }
+        for entry in newestFirst where seen.insert(entry.sessionId).inserted {
             let h = hookState[entry.sessionId] ?? HookState()
             var s = Session(
                 entry: entry,
