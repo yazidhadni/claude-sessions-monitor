@@ -133,3 +133,7 @@ Layout: `CSMCore` (registry, hooks, sockets, screen emulator + analysis, exit lo
 doctor), `CSMApp` (SwiftUI menu-bar app), `CPTY` (forkpty in C). Design spec: `docs/DESIGN.md`.
 
 Next: see `TODO.md` (live agent view, parked on `feature/live-agent-view`; keyboard navigation).
+
+## License
+
+MIT, see `LICENSE`. Not affiliated with Anthropic; Claude Code is used unmodified.
