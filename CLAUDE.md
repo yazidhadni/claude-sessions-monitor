@@ -1,0 +1,46 @@
+# claude-sessions-monitor — notes for Claude Code sessions
+
+See `README.md` for what this is and how it works, `TODO.md` for what's next, `docs/DESIGN.md` for the UI spec.
+
+## Rules
+
+- **Claude Code is third-party and is never modified**: not its binary, install dir, or `~/.claude/settings.json`.
+  Everything goes through the wrapper (`claude` on `PATH` = `csm`) and per-session `--settings`.
+  Claude's registry (`~/.claude/sessions/*.json`) and transcripts are read-only.
+- **Public repo**: never commit company, client or personal data (paths, PR links, ticket ids, names) in code,
+  docs, test captures (`Sources/csm-tests/Fixtures/*.raw`) or screenshots (`docs/flight-deck.png`). Use neutral
+  names (`webshop-ui`, `APP-1536`). Hook events carry only short labels, never file contents or tool output.
+- **Git identity is repo-local**: the personal one already set in `.git/config` (not the global work identity).
+  Pushes go to `github.com/yazidhadni/claude-sessions-monitor`. If `gh` is needed, switch to the personal
+  account first (`gh auth switch -u yazidhadni`) and switch back to the previous default afterwards.
+- Never push without asking first.
+
+## Build, test, install
+
+```bash
+Scripts/build.sh release            # swiftc, not SwiftPM (SwiftPM breaks on Command-Line-Tools-only installs)
+build/release/csm-tests             # unit tests, plain executable (no XCTest)
+E2E_CONFIG=release E2E_CWD=<a trusted folder> python3 -I Scripts/e2e_shim.py [--prompt]   # live, vs real Claude
+build/release/csm install --app build/release/app.noindex/ClaudeSessionsMonitor.app       # install, no launch
+```
+
+- Tests that start Claude or the app must run sandboxed: `CSM_ROOT` under `build/` and a hermetic `PATH`
+  (see `Scripts/e2e_shim.py`). Never launch or restart the user's real app or touch real shim sockets in
+  `~/.claude-sessions-monitor/run/` while they have live sessions.
+- `E2E_CWD` must be a folder Claude already trusts, or the session stops at the trust prompt
+  (whose default option is "No, exit").
+- Installing replaces binaries with new files (remove + copy), so running sessions keep working on the old
+  version; only sessions started afterwards use the new one.
+- The app icon is drawn by `Scripts/make-icon.swift` (run from the repo root); `Resources/AppIcon.icns` is committed.
+
+## After a Claude Code update
+
+Screen detection relies on undocumented TUI text. After an update run `csm doctor` and the e2e tests.
+Patterns live in `Sources/CSMCore/ScreenAnalysis.swift`; add a fixture + test for each new shape
+(e.g. 2.1.33x added a dimmed `Try "…"` placeholder in the empty input box and a `← 1 agent` footer chip).
+
+## Debugging sessions that end on their own
+
+Each wrapped session writes one line to `~/.claude-sessions-monitor/exits.log` (exit code or signal, signals
+received, terminal closed, last app action). `wrapper vanished without cleanup` = the wrapper was force-killed
+(no chance to log). Crash reports: `~/Library/Logs/DiagnosticReports/` (`ClaudeSessionsMonitor-*.ips`, `claude-*.ips`).
