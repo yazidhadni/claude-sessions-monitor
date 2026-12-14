@@ -261,5 +261,26 @@ do {
     check(box("❯ Try \"edit tasks.py to…\"").mode == .auto, "mode read with the agents chip in the footer")
 }
 
+// MARK: Multi-question form: "Review your answers" step (no key-hint footer, only the tab bar)
+
+do {
+    let state = ScreenAnalysis.analyze(render(["askq_multi_review"]).lines())
+    check(state.menu?.title == "Review your answers", "review step detected: \(state.menu as Any)")
+    check(state.menu?.options.map(\.label) == ["Submit answers", "Cancel"], "review options: \(state.menu?.options as Any)")
+    check(state.menu?.selected == 1, "Submit highlighted")
+    check(state.menu?.context == ["Which color 1? → Blue", "Which size 1? → Large"],
+          "answers shown as context: \(state.menu?.context as Any)")
+
+    // A question step of the same form still uses the footer path (tab bar is context, not the title).
+    let question = ScreenAnalysis.analyze([
+        String(repeating: "─", count: 40), "←  ☐ Color  ☐ Size  ✔ Submit  →", "Which color?",
+        "❯ 1. Red", "  2. Blue", "  3. Type something.", "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+    ])
+    check(question.menu?.title == "Which color?", "question step title: \(question.menu as Any)")
+
+    // Numbered lines in normal output are not a menu without a footer or the form's tab bar.
+    check(ScreenAnalysis.analyze(["Steps:", "1. Build", "2. Test"]).menu == nil, "plain numbered list is not a menu")
+}
+
 print("\n\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

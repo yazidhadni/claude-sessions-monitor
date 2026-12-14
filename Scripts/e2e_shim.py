@@ -259,6 +259,29 @@ def main():
         code, out = csm(env, "ctl", str(pid), "answertext", str(n), "too late")
         check(code != 0, f"answertext refused once the menu is gone: {out.strip()}")
 
+        print("• multi-question form: answer each question, then submit the review step")
+        wait_for(lambda: state(env, pid).get("inputText") == "", 60, term)
+        term.send(
+            b"Use the AskUserQuestion tool ONCE with exactly two questions in the same call: "
+            b"question 1 'Which color?' options Red/Blue; question 2 'Which size?' options Small/Large. Nothing else."
+        )
+        term.pump(1.5)
+        term.send(b"\r")
+        titled = lambda t: lambda: (lambda m: m if m.get("title", "").startswith(t) else None)(state(env, pid).get("menu") or {})
+        check(wait_for(titled("Which color"), 90, term) is not None, "first question shown")
+        csm(env, "ctl", str(pid), "answer", "2")
+        check(wait_for(titled("Which size"), 15, term) is not None, "second question shown after answering the first")
+        csm(env, "ctl", str(pid), "answer", "2")
+        review = wait_for(titled("Review your answers"), 15, term) or {}
+        check([o.get("label") for o in review.get("options", [])] == ["Submit answers", "Cancel"],
+              f"review step detected with Submit / Cancel: {review}")
+        check(review.get("context") == ["Which color? → Blue", "Which size? → Large"],
+              f"review step shows the answers: {review.get('context')}")
+        code, out = csm(env, "ctl", str(pid), "answer", "1")
+        check(code == 0, f"submit accepted: {out.strip()}")
+        check(wait_for(lambda: "Which size? → Large" in csm(env, "screen", str(pid))[1], 20, term) is not None,
+              "answers submitted to Claude")
+
     print("• hook events reached the app socket")
     wait_for(lambda: any(e.get("event") == "SessionStart" for e in events), 5, term)
     kinds = sorted({e.get("event") for e in events})

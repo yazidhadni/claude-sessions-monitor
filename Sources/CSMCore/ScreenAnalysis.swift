@@ -154,12 +154,24 @@ public enum ScreenAnalysis {
 
     static let footerHints = ["esc to cancel", "enter to select", "to navigate", "enter to confirm"]
 
-    /// Numbered menu near the bottom, confirmed by a key-hint footer line below it.
+    /// Tab bar of a multi-question form: "←  ☒ Color  ☐ Size  ✔ Submit  →".
+    static func isQuestionTabBar(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        return t.hasPrefix("←") && t.hasSuffix("→") && t.contains("✔ Submit")
+    }
+
+    /// Numbered menu near the bottom, confirmed by a key-hint footer line below it — or, for the
+    /// "Review your answers" step of a multi-question form (which has no footer), by the question
+    /// tab bar above it.
     static func menu(_ lines: [String]) -> PromptMenu? {
-        guard let hintIndex = lines.lastIndex(where: { line in
+        let footer = lines.lastIndex(where: { line in
             let l = line.lowercased()
             return footerHints.contains { l.contains($0) }
-        }) else { return nil }
+        })
+        if let tabBar = lines.lastIndex(where: isQuestionTabBar), footer.map({ $0 < tabBar }) ?? true {
+            return reviewMenu(lines, tabBar: tabBar)
+        }
+        guard let hintIndex = footer else { return nil }
 
         var options: [MenuOption] = []
         var selected: Int?
@@ -204,6 +216,35 @@ public enum ScreenAnalysis {
             }
             j -= 1
         }
+        return PromptMenu(title: title, options: options, selected: selected, context: context)
+    }
+
+    /// "Review your answers" + "1. Submit answers / 2. Cancel" below the tab bar. The answers become
+    /// context lines ("Which color? → Red").
+    static func reviewMenu(_ lines: [String], tabBar: Int) -> PromptMenu? {
+        var title = ""
+        var context: [String] = []
+        var options: [MenuOption] = []
+        var selected: Int?
+        for line in lines[(tabBar + 1)...] {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if let (number, label, isSelected) = optionMatch(line) {
+                options.append(MenuOption(number: number, label: label))
+                if isSelected { selected = number }
+            } else if !options.isEmpty {
+                if t.isEmpty { continue }
+                break
+            } else if t.isEmpty || isRule(line) {
+                continue
+            } else if title.isEmpty {
+                title = t
+            } else if t.hasPrefix("→"), let last = context.popLast() {
+                context.append("\(last) \(t)")
+            } else {
+                context.append(t.hasPrefix("●") ? t.dropFirst().trimmingCharacters(in: .whitespaces) : t)
+            }
+        }
+        guard !title.isEmpty, options.count >= 2, options.map(\.number) == Array(1...options.count) else { return nil }
         return PromptMenu(title: title, options: options, selected: selected, context: context)
     }
 

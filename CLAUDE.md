@@ -11,8 +11,9 @@ See `README.md` for what this is and how it works, `TODO.md` for what's next, `d
   docs, test captures (`Sources/csm-tests/Fixtures/*.raw`) or screenshots (`docs/flight-deck.png`). Use neutral
   names (`webshop-ui`, `APP-1536`). Hook events carry only short labels, never file contents or tool output.
 - **Git identity is repo-local**: the personal one already set in `.git/config` (not the global work identity).
-  Pushes go to `github.com/yazidhadni/claude-sessions-monitor`. If `gh` is needed, switch to the personal
-  account first (`gh auth switch -u yazidhadni`) and switch back to the previous default afterwards.
+  Pushes go to `github.com/yazidhadni/claude-sessions-monitor`. `git push` and `gh` both use the active `gh`
+  account, which is usually the work one: switch first, push, switch back —
+  `gh auth switch -u yazidhadni && git push; gh auth switch -u <previous default>`.
 - Never push without asking first.
 
 ## Build, test, install
@@ -38,9 +39,16 @@ build/release/csm install --app build/release/app.noindex/ClaudeSessionsMonitor.
 Screen detection relies on undocumented TUI text. After an update run `csm doctor` and the e2e tests.
 Patterns live in `Sources/CSMCore/ScreenAnalysis.swift`; add a fixture + test for each new shape
 (e.g. 2.1.33x added a dimmed `Try "…"` placeholder in the empty input box and a `← 1 agent` footer chip).
+Question menus are found by their key-hint footer ("Enter to select · … · Esc to cancel"), except the
+"Review your answers" step of a multi-question form, which has none and is found by the `← … ✔ Submit →` tab bar.
 
 ## Debugging sessions that end on their own
 
 Each wrapped session writes one line to `~/.claude-sessions-monitor/exits.log` (exit code or signal, signals
 received, terminal closed, last app action). `wrapper vanished without cleanup` = the wrapper was force-killed
-(no chance to log). Crash reports: `~/Library/Logs/DiagnosticReports/` (`ClaudeSessionsMonitor-*.ips`, `claude-*.ips`).
+(no chance to log).
+
+SIGPIPE was the cause of sessions dying silently (its default action killed the wrapper, and Claude with it).
+Since 2026-12-06 the wrapper catches it and logs `wrapper got SIGPIPE (ignored, session kept)`: zero sessions
+lost since. Its source is still unknown: it hits every open wrapper in the same second, which points to the
+app side (quit, relaunch or refresh) rather than Claude. Crash reports: `~/Library/Logs/DiagnosticReports/` (`ClaudeSessionsMonitor-*.ips`, `claude-*.ips`).
