@@ -10,6 +10,9 @@ enum Main {
         if let i = CommandLine.arguments.firstIndex(of: "--render"), i + 1 < CommandLine.arguments.count {
             DesignSnapshot.render(to: CommandLine.arguments[i + 1])
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--render-compact"), i + 1 < CommandLine.arguments.count {
+            DesignSnapshot.renderCompact(to: CommandLine.arguments[i + 1])
+        }
         if HookListener.otherInstanceRunning() { exit(0) }
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -49,16 +52,27 @@ final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store = SessionStore()
     private var statusItem: NSStatusItem!
     private var panel: FloatingPanel!
+    private var popover: NSPopover!
+    /// App that was in front when the drop-down opened: gets focus back when it closes.
+    private var previousApp: NSRunningApplication?
+    private var blinkTimer: Timer?
     private var cancellables: Set<AnyCancellable> = []
     private static let keepOnTopKey = "keepOnTop"
+    private static let windowOpenKey = "windowOpen"
 
     private var keepOnTop: Bool {
         get { UserDefaults.standard.object(forKey: Self.keepOnTopKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Self.keepOnTopKey) }
+    }
+
+    /// The full window is opened on demand; it comes back at launch only if it was open at quit.
+    private var windowOpen: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.windowOpenKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.windowOpenKey) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -94,10 +108,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // needs keyboard focus (the rename field) brings it key. Paired with acceptsFirstMouse
         // above so a single click both delivers to the button *and* never has to "wake" the panel.
         panel.becomesKeyOnlyIfNeeded = true
-        panel.contentView = ClickThroughHostingView(rootView: PanelView(store: store) { [weak self] in self?.panel.orderOut(nil) })
+        panel.contentView = ClickThroughHostingView(rootView: PanelView(store: store) { [weak self] in self?.hideWindow() })
         if !panel.setFrameUsingName("ClaudeSessionsPanel") { positionTopRight() }
         panel.setFrameAutosaveName("ClaudeSessionsPanel")
-        panel.orderFrontRegardless()
+        if windowOpen { panel.orderFrontRegardless() }
+
+        // Drop-down list under the top-bar icon.
+        let list = CompactListView(
+            store: store,
+            onAnswered: { [weak self] in self?.closePopoverIfNothingLeft() },
+            onJump: { [weak self] in self?.popover.performClose(nil) },
+            onOpenWindow: { [weak self] in
+                self?.popover.performClose(nil)
+                self?.showWindow()
+            }
+        )
+        let host = NSHostingController(rootView: list)
+        host.sizingOptions = .preferredContentSize
+        popover = NSPopover()
+        popover.contentViewController = host
+        popover.behavior = .transient
+        popover.animates = true
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.delegate = self
 
         store.$sessions
             .receive(on: RunLoop.main)
@@ -109,11 +142,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusItem()
     }
 
-    /// Left click: show / hide the panel. Right click: options.
+    /// Left click: open / close the drop-down list. Right click: options.
     @objc private func statusItemClicked() {
         if NSApp.currentEvent?.type == .rightMouseUp {
+            popover.performClose(nil)
             let menu = NSMenu()
-            let onTop = NSMenuItem(title: "Keep on top", action: #selector(toggleKeepOnTop), keyEquivalent: "")
+            let window = NSMenuItem(title: panel.isVisible ? "Hide the full window" : "Open the full window",
+                                    action: #selector(toggleWindow), keyEquivalent: "")
+            window.target = self
+            menu.addItem(window)
+            let onTop = NSMenuItem(title: "Keep the window on top", action: #selector(toggleKeepOnTop), keyEquivalent: "")
             onTop.target = self
             onTop.state = keepOnTop ? .on : .off
             menu.addItem(onTop)
@@ -122,11 +160,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
-        } else if panel.isVisible {
-            panel.orderOut(nil)
+        } else if popover.isShown {
+            popover.performClose(nil)
         } else {
-            panel.orderFrontRegardless()
+            showPopover()
         }
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        // Active, so number keys, Esc and the text fields reach the list.
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        // Give focus back to where the user was, unless a jump already brought a terminal forward.
+        if NSApp.isActive, !panel.isVisible { previousApp?.activate() }
+        previousApp = nil
+    }
+
+    /// After an answer: close once nothing needs the user anymore (the store refreshes ~0.3 s after an answer).
+    private func closePopoverIfNothingLeft() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.popover.isShown, self.store.approvalCount == 0 else { return }
+            self.popover.performClose(nil)
+        }
+    }
+
+    @objc private func toggleWindow() {
+        if panel.isVisible { hideWindow() } else { showWindow() }
+    }
+
+    private func showWindow() {
+        panel.orderFrontRegardless()
+        windowOpen = true
+    }
+
+    private func hideWindow() {
+        panel.orderOut(nil)
+        windowOpen = false
     }
 
     @objc private func toggleKeepOnTop() {
@@ -149,22 +225,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         announcedApprovals = Set(waiting.map(\.id))
     }
 
+    /// One icon, three looks: grey ✦ (quiet) · cyan ≋N (working) · amber blinking ⚠N (needs you).
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
-        let approvals = store.approvalCount
-        let count = store.sessions.count
-        let working = store.sessions.contains { $0.phase == .working }
-        let symbol = approvals > 0 ? "exclamationmark.triangle.fill" : (working ? "terminal.fill" : "terminal")
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Claude sessions")
-        image?.isTemplate = approvals == 0
+        let working = store.sessions.filter { $0.phase == .working || $0.phase == .waitingInput }.count
+        let look = MenuBarLook(approvals: store.approvalCount, working: working)
+        let symbol: String
+        let tint: NSColor?
+        switch look {
+        case .quiet: (symbol, tint) = ("sparkle", nil)
+        case .working: (symbol, tint) = ("waveform", Theme.menuBarCyan)
+        case .needsYou: (symbol, tint) = ("exclamationmark.triangle.fill", Theme.menuBarAmber)
+        }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: look.accessibilityDescription)
+        image?.isTemplate = tint == nil
         button.image = image
-        button.contentTintColor = approvals > 0 ? Theme.menuBarAmber : nil
-        let title = approvals > 0 ? " \(approvals)/\(count)" : (count > 0 ? " \(count)" : "")
+        button.contentTintColor = tint
         var attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: approvals > 0 ? .semibold : .medium),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: look == .quiet ? .medium : .semibold),
         ]
-        if approvals > 0 { attributes[.foregroundColor] = Theme.menuBarAmber }
-        button.attributedTitle = NSAttributedString(string: title, attributes: attributes)
+        if let tint { attributes[.foregroundColor] = tint }
+        button.attributedTitle = NSAttributedString(string: look.count, attributes: attributes)
+        button.setAccessibilityLabel(look.accessibilityDescription)
+        button.toolTip = look.accessibilityDescription
+        updateBlink(on: { if case .needsYou = look { return true } else { return false } }())
+    }
+
+    /// Slow blink while a session needs you; steady with Reduce Motion.
+    private func updateBlink(on: Bool) {
+        let shouldBlink = on && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if shouldBlink, blinkTimer == nil {
+            blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in
+                guard let button = self?.statusItem.button else { return }
+                button.alphaValue = button.alphaValue < 1 ? 1 : 0.45
+            }
+        } else if !shouldBlink {
+            blinkTimer?.invalidate()
+            blinkTimer = nil
+            statusItem.button?.alphaValue = 1
+        }
     }
 
     private func positionTopRight() {

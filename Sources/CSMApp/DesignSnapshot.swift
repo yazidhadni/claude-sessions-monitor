@@ -21,6 +21,26 @@ enum DesignSnapshot {
         exit(0)
     }
 
+    /// `--render-compact out.png`: the drop-down list under the top-bar icon.
+    @MainActor
+    static func renderCompact(to path: String) -> Never {
+        let store = SessionStore()
+        let extraIdle = ["pricing-page", "api-client-gen", "search-index-rebuild", "onboarding-emails"].enumerated().map { i, name in
+            Session(entry: entry(10 + i, name, "idle", cwd: "\(Paths.home)/Desktop/studio/\(name)", minutesAgo: Double(90 + i * 40)),
+                    wrapped: true, screen: ScreenState(mode: .auto, inputText: ""), branch: "main")
+        }
+        store.loadPreview(samples() + extraIdle)
+        let view = CompactListView(store: store, snapshot: true).fixedSize(horizontal: false, vertical: true)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        else { fputs("render failed\n", stderr); exit(1) }
+        FileManager.default.createFile(atPath: path, contents: png)
+        print("wrote \(path)")
+        exit(0)
+    }
+
     static func entry(_ pid: Int, _ name: String, _ status: String, cwd: String, minutesAgo: Double) -> RegistryEntry {
         let now = Date().timeIntervalSince1970 * 1000
         let json = """

@@ -48,6 +48,13 @@ enum Theme {
             ? NSColor(srgbRed: 1.0, green: 0.69, blue: 0.125, alpha: 1)
             : NSColor(srgbRed: 0.78, green: 0.467, blue: 0, alpha: 1)
     }
+
+    /// Cyan for the menu-bar item while sessions work, readable on dark and light menu bars.
+    static let menuBarCyan = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.133, green: 0.827, blue: 0.933, alpha: 1)
+            : NSColor(srgbRed: 0.055, green: 0.455, blue: 0.565, alpha: 1)
+    }
 }
 
 enum Typo {

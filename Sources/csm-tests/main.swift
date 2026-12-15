@@ -282,5 +282,47 @@ do {
     check(ScreenAnalysis.analyze(["Steps:", "1. Build", "2. Test"]).menu == nil, "plain numbered list is not a menu")
 }
 
+// MARK: Top-bar icon
+
+do {
+    check(MenuBarLook(approvals: 0, working: 0) == .quiet, "no activity → quiet")
+    check(MenuBarLook(approvals: 0, working: 2) == .working(2), "working count")
+    check(MenuBarLook(approvals: 1, working: 3) == .needsYou(1), "needs-you wins over working")
+    check(MenuBarLook.quiet.count == "" && MenuBarLook.working(2).count == " 2", "count text")
+}
+
+// MARK: Notification actions
+
+do {
+    let permission = PromptMenu(title: "Do you want to proceed?", options: [
+        MenuOption(number: 1, label: "Yes"),
+        MenuOption(number: 2, label: "Yes, and don't ask again for: python3 manage.py *"),
+        MenuOption(number: 3, label: "Yes, and switch to auto mode"),
+        MenuOption(number: 4, label: "No"),
+    ], selected: 1, context: [])
+    let a = ApprovalActions.forMenu(permission)
+    check(a.map(\.option) == [1, 2, 3, 4], "4 options kept: \(a.map(\.option))")
+    check(a.allSatisfy { $0.title.count <= ApprovalActions.maxTitle }, "titles cut: \(a.map(\.title))")
+    check(a[1].title.hasSuffix("…") && a[0].title == "Yes", "long label shortened, short kept: \(a.map(\.title))")
+    check(a.map(\.destructive) == [false, false, false, true], "only No is destructive")
+    check(a[3].identifier == "opt-4", "identifier")
+
+    let many = PromptMenu(title: "Pick", options: (1...6).map { MenuOption(number: $0, label: "Option \($0)") },
+                          selected: 1, context: [])
+    check(ApprovalActions.forMenu(many).map(\.option) == [1, 2, 3, 6], "max 4, last always kept")
+
+    let question = PromptMenu(title: "Which color?", options: [
+        MenuOption(number: 1, label: "Red"), MenuOption(number: 2, label: "Blue"),
+        MenuOption(number: 3, label: MenuOption.freeTextLabel),
+    ], selected: 1, context: [])
+    let q = ApprovalActions.forMenu(question)
+    check(q.last?.kind == .reply && q.last?.title == "Reply…" && q.last?.option == 3, "Type something → reply: \(q)")
+
+    let review = ScreenAnalysis.analyze(render(["askq_multi_review"]).lines()).menu
+    let r = review.map(ApprovalActions.forMenu) ?? []
+    check(r.map(\.title) == ["Submit answers", "Cancel"] && r.map(\.destructive) == [false, true],
+          "review step: \(r)")
+}
+
 print("\n\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

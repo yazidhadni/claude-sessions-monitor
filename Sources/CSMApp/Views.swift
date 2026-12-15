@@ -212,13 +212,7 @@ struct SessionCard: View {
                 .frame(width: 14)
                 .accessibilityHidden(true)
             if editing {
-                TextField("Session name", text: $draftName, onCommit: commitRename)
-                    .textFieldStyle(.plain)
-                    .font(Typo.name).foregroundColor(Theme.textPrimary)
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Theme.well))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.cyan, lineWidth: 1))
-                    .onExitCommand { editing = false }
+                RenameField(text: $draftName, onCommit: commitRename) { editing = false }
             } else {
                 Text(session.name)
                     .font(Typo.name).tracking(-0.1)
@@ -291,35 +285,8 @@ struct SessionCard: View {
         .foregroundColor(Theme.textSecondary)
     }
 
-    @ViewBuilder
     private var approvalContent: some View {
-        if let menu = session.menu {
-            ApprovalBlock(menu: menu) { option in
-                error = store.answer(session, option: option)
-            } onCancel: {
-                error = store.cancel(session)
-            } onSubmitText: { option, text in
-                error = store.answerText(session, option: option, text: text)
-            }
-            .id(menu.title)  // a new question resets any in-progress "Type something" text field
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(session.pendingApproval ?? "Needs approval")
-                    .font(Typo.approvalTitle).foregroundColor(Theme.textPrimary).lineLimit(2)
-                Text("Answer in the terminal").font(Typo.mono(11)).foregroundColor(Theme.textSecondary)
-                Button { error = Jump.toSession(pid: session.entry.pid) } label: {
-                    HStack(spacing: 6) {
-                        Text("Jump to terminal").tagStyle(Theme.amber)
-                        Image(systemName: "arrow.up.forward.app").font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundColor(Theme.amber)
-                    .frame(maxWidth: .infinity).frame(height: 26)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.amber, lineWidth: 1))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
+        ApprovalContent(session: session, store: store, error: $error)
     }
 
     private var activityText: String {
@@ -339,6 +306,73 @@ struct SessionCard: View {
     private func commitRename() {
         editing = false
         if draftName != session.name { store.rename(session, to: draftName) }
+    }
+}
+
+/// What an approval shows, in a card or in the drop-down list: the prompt's options when the
+/// screen is readable, otherwise "Answer in the terminal" + Jump.
+struct ApprovalContent: View {
+    let session: Session
+    let store: SessionStore
+    @Binding var error: String?
+    /// Called after an answer was accepted by the session (the drop-down closes on it).
+    var onAnswered: () -> Void = {}
+    var onJump: () -> Void = {}
+
+    var body: some View {
+        if let menu = session.menu {
+            ApprovalBlock(menu: menu) { option in
+                done(store.answer(session, option: option), freeText: menu.options.first { $0.number == option }?.isFreeTextEntry == true)
+            } onCancel: {
+                done(store.cancel(session))
+            } onSubmitText: { option, text in
+                done(store.answerText(session, option: option, text: text))
+            }
+            .id(menu.title)  // a new question resets any in-progress "Type something" text field
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(session.pendingApproval ?? "Needs approval")
+                    .font(Typo.approvalTitle).foregroundColor(Theme.textPrimary).lineLimit(2)
+                Text("Answer in the terminal").font(Typo.mono(11)).foregroundColor(Theme.textSecondary)
+                Button {
+                    error = Jump.toSession(pid: session.entry.pid)
+                    if error == nil { onJump() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Jump to terminal").tagStyle(Theme.amber)
+                        Image(systemName: "arrow.up.forward.app").font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundColor(Theme.amber)
+                    .frame(maxWidth: .infinity).frame(height: 26)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.amber, lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// Selecting "Type something." only highlights the entry: the answer comes with the text.
+    private func done(_ result: String?, freeText: Bool = false) {
+        error = result
+        if result == nil && !freeText { onAnswered() }
+    }
+}
+
+/// Inline text field used to rename a session.
+struct RenameField: View {
+    @Binding var text: String
+    let onCommit: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        TextField("Session name", text: $text, onCommit: onCommit)
+            .textFieldStyle(.plain)
+            .font(Typo.name).foregroundColor(Theme.textPrimary)
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.well))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.cyan, lineWidth: 1))
+            .onExitCommand(perform: onCancel)
     }
 }
 
