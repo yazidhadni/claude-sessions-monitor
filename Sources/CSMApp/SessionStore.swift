@@ -42,6 +42,9 @@ struct Session: Identifiable, Equatable {
         }
     }
 
+    /// Registry ms timestamp of the last busy/idle change, or the start time for a fresh session.
+    var lastUsed: Double { entry.statusUpdatedAt ?? entry.startedAt ?? 0 }
+
     var statusSince: Date? {
         entry.statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
     }
@@ -177,7 +180,14 @@ final class SessionStore: ObservableObject {
             if let m = s.mode { s.seenModes.insert(m) }
             next.append(s)
         }
-        next.sort { ($0.phase, $0.entry.startedAt ?? 0) < ($1.phase, $1.entry.startedAt ?? 0) }
+        // Sessions needing you first, then working, then idle; inside each group the most recently
+        // used first. "Used" = Claude's own last status change (prompt sent or turn finished), not
+        // every hook event, so a working session doesn't jump around at each tool call.
+        next.sort { a, b in
+            if a.phase != b.phase { return a.phase < b.phase }
+            if a.lastUsed != b.lastUsed { return a.lastUsed > b.lastUsed }
+            return a.id < b.id
+        }
 
         applyPendingNames(next)
         notifier.observe(previous: previous, current: next)
