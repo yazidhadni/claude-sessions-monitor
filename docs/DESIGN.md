@@ -417,16 +417,31 @@ A strip under the last row of the card: radius 4, `danger.bg`, padding 6/3. Cont
 
 ### 2.9 Menu-bar item
 
-| State | Image (template unless tinted) | Title |
-|---|---|---|
-| No sessions | `terminal` | none |
-| Sessions, all idle or waiting | `terminal` | ` 3` |
-| At least one working, none pending | `terminal.fill` | ` 3` |
-| Approvals pending | `exclamationmark.triangle.fill`, tinted amber | ` 1/4` (pending/total), amber, semibold |
+The app's only presence by default: one status item, never more (several icons would clutter the
+bar and get hidden by the notch). `MenuBarLook` (CSMCore) picks the look; needs-you wins over working.
 
-- **Title font**: `NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)`. Use semibold when approvals are pending.
-- **Amber tint must adapt to the menu bar**: `#FFB020` on a dark menu bar, `#C77700` on a light one (3.5:1 against white). Use a dynamic `NSColor(name:dynamicProvider:)` keyed on `appearance.bestMatch(from: [.darkAqua, .aqua])`.
-- **No blinking.** The state change itself plus the existing notification are the alert.
+| Look | Image (template unless tinted) | Title |
+|---|---|---|
+| All quiet (no session working or waiting on you) | `sparkle` | none |
+| Working (working or waiting for input) | `waveform`, tinted cyan | ` 2` (count), cyan, semibold |
+| Needs you | `exclamationmark.triangle.fill`, tinted amber | ` 1` (count), amber, semibold |
+
+- **Title font**: `NSFont.monospacedDigitSystemFont(ofSize: 12, weight:)`, medium when quiet, semibold otherwise.
+- **Tints adapt to the menu bar** (dynamic `NSColor(name:dynamicProvider:)` keyed on `appearance.bestMatch(from: [.darkAqua, .aqua])`): amber `#FFB020` dark / `#C77700` light, cyan `#22D3EE` dark / `#0E7490` light.
+- **Blink only for needs-you**: `alphaValue` 1 ↔ 0.45 every 0.7 s; steady with Reduce Motion.
+- **Left click → drop-down list** (2.10). **Right click** → open/hide the full window, keep it on top, quit.
+
+### 2.10 Drop-down list (`CompactListView`)
+
+An `NSPopover` under the icon, 380 pt wide, as tall as its content up to 560 pt then scrolls. Same tokens as the panel.
+
+- **Header**: ✦ SESSIONS count + tally (⚠ amber, ≋ cyan, ☾ slate; zero counts hidden) + spectrum bar.
+- **Needs you**: an amber-bordered block with glow: one line (glyph, name, "needs you", mode, `0:42` clock, jump) and the same `ApprovalBlock` as the card.
+- **Lines** (28 pt): chevron, phase glyph, name (semibold, truncated, full name on hover), activity (mono 11, middle-truncated; violet when waiting for input), mode tag, elapsed (cyan when working, mint when done), jump.
+- **Working, then a hairline, then idle/done**; past 5 idle lines the rest fold into "▸ N more idle".
+- **Click a line** to open it under itself (one at a time): branch · folder, mode chip, Rename, view-only tag.
+- **Footer**: "Open the full window".
+- Closes 0.6 s after an answer once nothing needs the user, on jump, and on click outside; focus returns to the previous app.
 
 ---
 

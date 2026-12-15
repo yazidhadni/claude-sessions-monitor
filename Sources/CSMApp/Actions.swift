@@ -93,13 +93,25 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
+    /// Answer a prompt from a notification button: (claude pid, prompt title it was built from, option, typed text).
+    var onAnswer: ((Int32, String, Int, String?) -> Void)?
+    /// One category per session waiting on a prompt, holding that prompt's buttons.
+    private var approvalCategories: [String: UNNotificationCategory] = [:]
+
     func observe(previous: [String: Session], current: [Session]) {
+        let currentIds = Set(current.map(\.id))
+        for id in approvalCategories.keys where !currentIds.contains(id) { clearApproval(id) }  // session ended
         for s in current {
             guard let before = previous[s.id] else { continue }  // no alerts for sessions seen for the first time
             if s.phase == .needsApproval && before.phase != .needsApproval {
-                let detail = s.menu.map { ([$0.title] + $0.context.suffix(2)).joined(separator: " · ") } ?? s.pendingApproval ?? ""
-                post(title: "⚠ \(s.name) needs approval", body: detail, pid: s.entry.pid)
-            } else if before.phase == .working && s.phase == .idle {
+                postApproval(s, sound: true)
+            } else if s.phase == .needsApproval, let menu = s.menu, menu.title != before.menu?.title {
+                // Next step of a multi-question form: same notification, new buttons, no new sound.
+                postApproval(s, sound: false)
+            } else if s.phase != .needsApproval && before.phase == .needsApproval {
+                clearApproval(s.id)  // answered (here, in the terminal or from the notification)
+            }
+            if before.phase == .working && s.phase == .idle {
                 post(title: "✓ \(s.name) finished", body: s.branch ?? s.shortCwd, pid: s.entry.pid)
             }
             if s.phase == .working, let last = s.lastEventAt ?? s.statusSince,
@@ -128,10 +140,69 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         completionHandler([.banner, .sound])
     }
 
+    /// "⚠ name needs approval" with one button per option when the prompt is readable on screen
+    /// (wrapped sessions). The buttons carry the prompt's title: the shim types nothing if a
+    /// different prompt is up by the time a button is pressed.
+    private func postApproval(_ s: Session, sound: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = "⚠ \(s.name) needs approval"
+        content.body = s.menu.map { ([$0.title] + $0.context.suffix(2)).joined(separator: " · ") } ?? s.pendingApproval ?? ""
+        content.sound = sound ? .default : nil
+        content.userInfo = ["pid": Int(s.entry.pid)]
+        let center = UNUserNotificationCenter.current()
+        if s.wrapped, let menu = s.menu {
+            let actions: [UNNotificationAction] = ApprovalActions.forMenu(menu).map { a in
+                switch a.kind {
+                case .reply:
+                    return UNTextInputNotificationAction(identifier: a.identifier, title: a.title, options: [],
+                                                         textInputButtonTitle: "Send", textInputPlaceholder: "Your answer")
+                case .button:
+                    return UNNotificationAction(identifier: a.identifier, title: a.title,
+                                                options: a.destructive ? [.destructive] : [])
+                }
+            }
+            // A fresh category id per prompt: macOS caches a category's buttons.
+            let category = UNNotificationCategory(identifier: "approval-\(s.id)-\(UUID().uuidString)", actions: actions,
+                                                  intentIdentifiers: [], options: [])
+            approvalCategories[s.id] = category
+            center.setNotificationCategories(Set(approvalCategories.values))
+            content.categoryIdentifier = category.identifier
+            content.userInfo["menuTitle"] = menu.title
+        }
+        // Same identifier per session: a newer prompt replaces the older notification.
+        let request = UNNotificationRequest(identifier: Self.approvalId(s.id), content: content, trigger: nil)
+        // Let the category registration land before the notification that uses it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { center.add(request) }
+    }
+
+    /// The prompt is gone: remove its notification so no stale buttons stay in Notification Center.
+    private func clearApproval(_ sessionId: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [Self.approvalId(sessionId)])
+        center.removePendingNotificationRequests(withIdentifiers: [Self.approvalId(sessionId)])
+        if approvalCategories.removeValue(forKey: sessionId) != nil {
+            center.setNotificationCategories(Set(approvalCategories.values))
+        }
+    }
+
+    private static func approvalId(_ sessionId: String) -> String { "approval-\(sessionId)" }
+
+    /// Tells the user an answer from a notification wasn't typed (prompt changed, session gone…).
+    func postNotSent(name: String, reason: String, pid: Int32) {
+        post(title: "Not sent to \(name)", body: reason, pid: pid)
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let pid = response.notification.request.content.userInfo["pid"] as? Int {
-            DispatchQueue.main.async { Jump.toSession(pid: Int32(pid)) }
+        let info = response.notification.request.content.userInfo
+        let action = response.actionIdentifier
+        if let pid = (info["pid"] as? Int).map(Int32.init) {
+            if action == UNNotificationDefaultActionIdentifier {
+                DispatchQueue.main.async { Jump.toSession(pid: pid) }
+            } else if action.hasPrefix("opt-"), let option = Int(action.dropFirst(4)), let title = info["menuTitle"] as? String {
+                let text = (response as? UNTextInputNotificationResponse)?.userText
+                DispatchQueue.main.async { [weak self] in self?.onAnswer?(pid, title, option, text) }
+            }
         }
         completionHandler()
     }

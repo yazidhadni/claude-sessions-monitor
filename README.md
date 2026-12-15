@@ -1,23 +1,26 @@
 # claude-sessions-monitor
 
-A small macOS window + menu-bar icon showing every Claude Code session running on this Mac:
-what each one is doing, which one needs your approval, its mode — and letting you approve, answer
-Claude's questions, change mode, rename, or jump to its terminal. The terminal keeps working exactly as
-before; both drive the same live session.
+One icon in the macOS top bar showing every Claude Code session running on this Mac: what each one is
+doing, which one needs your approval, its mode — and letting you approve, answer Claude's questions,
+change mode, rename, or jump to its terminal. The terminal keeps working exactly as before; both drive
+the same live session.
 
 ```
-┌ Claude Sessions ──────────────────────────────┐
-│ 3 sessions   1 needs approval              ⏻  │
-│ ● APP-1536 checkout        Manual ▾   ↗       │
-│   ⎇ APP-1536-chk  ~/…/webshop-ui        2m    │
-│   Do you want to proceed?                     │
-│   python3 manage.py migrate                   │
-│   [1. Yes] [2. Yes, don't ask again…] [4. No] │
-│ ● backend tests            Auto ▾     ↗       │
-│   Running pytest -q                     41s   │
-│ ● docs                     Plan ▾     ↗       │
-│   Done — idle                           12m   │
-└───────────────────────────────────────────────┘
+ top bar:   ✦ (all quiet)   ≋ 2 (working)   ⚠ 1 (needs you, blinks)
+
+ click it:
+ ✦ SESSIONS 10   ⚠1 ≋2 ☾7
+ ⚠ db-migrations-job   needs you     MANUAL  0:42  ↗
+     Do you want to proceed?
+     python3 manage.py migrate
+     [1 Yes] [2 Yes, don't ask again…] [3 Auto] [4 No]
+ › ≋ orders-api      Editing models.py   EDITS   4m  ↗
+ › ≋ auto-refactor   Running pytest -q   AUTO    1m  ↗
+ ──────────────────────────────────────────────────
+ › ✓ docs-cleanup                        PLAN   58s  ↗
+ › ☾ pricing-page                        AUTO  2h10  ↗
+ ▸ 2 more idle
+ Open the full window
 ```
 
 ## Install
@@ -71,6 +74,20 @@ Bypass for one session: `CSM_DISABLE=1 claude`, or run `/opt/homebrew/bin/claude
   tool output.
 - **App** — merges the registry (status, name), hook events (current tool, mode, branch) and shim screen state.
 
+### Where you use it
+
+- **Top-bar icon** — the app's only icon: grey ✦ when all is quiet, cyan ≋ + count while sessions work,
+  amber ⚠ + count (blinking, steady with Reduce Motion) when one needs you.
+- **Left click** — drops down the session list: one line per session, last used first. Sessions that need you
+  are open with their buttons (press 1–4 or click); click any other line for its branch, folder, mode and
+  rename. It closes after your last answer and gives focus back to the app you were in.
+- **Right click** — open the full window (the larger card view), keep it on top, quit.
+- **Notifications** — needs approval, finished, no activity for 10 min. Click → jump. An approval
+  notification also has the prompt's options as buttons (and a reply field for questions): hover the banner,
+  or set the app to *Alerts* in System Settings › Notifications so it stays until you answer. The buttons are
+  checked like the panel's: if you already answered or the question changed, nothing is typed and a
+  "Not sent" notification says why. Answered prompts remove their notification.
+
 ### Controls and their safety checks
 
 | Action | How | Guard |
@@ -81,8 +98,6 @@ Bypass for one session: `CSM_DISABLE=1 claude`, or run `/opt/homebrew/bin/claude
 | Change mode | presses Shift+Tab until the footer shows the target | any key you type in the terminal cancels it; refused while busy if bypass mode is in the session's cycle |
 | Rename | types `/rename <name>` | only when the input box is empty and no prompt is up; otherwise the name shows immediately and is applied at the next idle moment |
 | Jump | Terminal.app / iTerm: selects the exact tab · VS Code: brings VS Code forward | — |
-
-Notifications: needs approval, finished, no activity for 10 min. Click → jump.
 
 The shim also protects the terminal: it ignores SIGPIPE (which would otherwise kill it silently, taking the
 session with it), and on exit switches off mouse reporting, bracketed paste and the other modes Claude turns on,

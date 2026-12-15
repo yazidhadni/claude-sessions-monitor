@@ -84,6 +84,9 @@ final class SessionStore: ObservableObject {
     }
 
     func start() {
+        notifier.onAnswer = { [weak self] pid, title, option, text in
+            self?.answerFromNotification(pid: pid, expectTitle: title, option: option, text: text)
+        }
         HookListener.start { [weak self] event in
             DispatchQueue.main.async { self?.apply(event) }
         }
@@ -206,6 +209,29 @@ final class SessionStore: ObservableObject {
         let r = ShimClient.send(claudePid: session.entry.pid, ShimRequest(op: .answer, option: option, expectTitle: menu.title))
         refreshSoon()
         return r?.ok == true ? nil : (r?.error ?? "Session not reachable")
+    }
+
+    /// Answer the prompt a notification was built from. `expectTitle` comes from the notification,
+    /// not from the screen now: if another prompt is up, the shim types nothing.
+    func answer(pid: Int32, expectTitle: String, option: Int) -> String? {
+        let r = ShimClient.send(claudePid: pid, ShimRequest(op: .answer, option: option, expectTitle: expectTitle))
+        refreshSoon()
+        return r?.ok == true ? nil : (r?.error ?? "Session not reachable")
+    }
+
+    private func answerFromNotification(pid: Int32, expectTitle: String, option: Int, text: String?) {
+        let name = sessions.first { $0.entry.pid == pid }?.name ?? "session"
+        if let error = answer(pid: pid, expectTitle: expectTitle, option: option) {
+            notifier.postNotSent(name: name, reason: error, pid: pid)
+            return
+        }
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+        // Same two steps as the panel: the option highlights "Type something.", then the text + Enter.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            let r = ShimClient.send(claudePid: pid, ShimRequest(op: .answerText, option: option, expectTitle: expectTitle, text: text))
+            self?.refreshSoon()
+            if r?.ok != true { self?.notifier.postNotSent(name: name, reason: r?.error ?? "Session not reachable", pid: pid) }
+        }
     }
 
     /// Submit free text into a menu's "Type something." entry. Call `answer(session, option:)` for
