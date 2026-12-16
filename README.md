@@ -80,7 +80,8 @@ Bypass for one session: `CSM_DISABLE=1 claude`, or run `/opt/homebrew/bin/claude
   amber ⚠ + count (blinking, steady with Reduce Motion) when one needs you.
 - **Left click** — drops down the session list: one line per session, last used first. Sessions that need you
   are open with their buttons (press 1–4 or click); click any other line for its branch, folder, mode and
-  rename. It closes after your last answer and gives focus back to the app you were in.
+  rename. It closes after your last answer and gives focus back to the app you were in. The ⏻ button at
+  the bottom (or ⌘Q while it's open) quits the app.
 - **Right click** — open the full window (the larger card view), keep it on top, quit.
 - **Notifications** — needs approval, finished, no activity for 10 min. Click → jump. An approval
   notification also has the prompt's options as buttons (and a reply field for questions): hover the banner,

@@ -440,7 +440,7 @@ An `NSPopover` under the icon, 380 pt wide, as tall as its content up to 560 pt 
 - **Lines** (28 pt): chevron, phase glyph, name (semibold, truncated, full name on hover), activity (mono 11, middle-truncated; violet when waiting for input), mode tag, elapsed (cyan when working, mint when done), jump.
 - **Working, then a hairline, then idle/done**; past 5 idle lines the rest fold into "▸ N more idle".
 - **Click a line** to open it under itself (one at a time): branch · folder, mode chip, Rename, view-only tag.
-- **Footer**: "Open the full window".
+- **Footer**: "Open the full window" · hairline · `power` quit button (same `HeaderButton` as the panel header; ⌘Q while the drop-down is open).
 - Closes 0.6 s after an answer once nothing needs the user, on jump, and on click outside; focus returns to the previous app.
 
 ---

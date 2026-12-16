@@ -121,7 +121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onOpenWindow: { [weak self] in
                 self?.popover.performClose(nil)
                 self?.showWindow()
-            }
+            },
+            onQuit: { NSApp.terminate(nil) }
         )
         let host = NSHostingController(rootView: list)
         host.sizingOptions = .preferredContentSize

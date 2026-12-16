@@ -98,7 +98,7 @@ struct Header: View {
     }
 }
 
-private struct HeaderButton: View {
+struct HeaderButton: View {
     let symbol: String
     let help: String
     let action: () -> Void
@@ -114,6 +114,7 @@ private struct HeaderButton: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 

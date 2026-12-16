@@ -10,6 +10,7 @@ struct CompactListView: View {
     var onAnswered: () -> Void = {}
     var onJump: () -> Void = {}
     var onOpenWindow: () -> Void = {}
+    var onQuit: () -> Void = {}
 
     static let idleShown = 5
     static let maxListHeight: CGFloat = 560
@@ -85,18 +86,25 @@ struct CompactListView: View {
         }
     }
 
+    /// "Open the full window" · quit (⌘Q works while the drop-down is open).
     private var footer: some View {
-        Button(action: onOpenWindow) {
-            HStack {
-                Text("Open the full window")
-                Spacer()
-                Image(systemName: "macwindow").font(.system(size: 11))
+        HStack(spacing: 0) {
+            Button(action: onOpenWindow) {
+                HStack {
+                    Text("Open the full window")
+                    Spacer()
+                    Image(systemName: "macwindow").font(.system(size: 11))
+                }
+                .font(Typo.mono(11)).foregroundColor(Theme.textSecondary)
+                .padding(.horizontal, 12).frame(height: 30)
+                .contentShape(Rectangle())
             }
-            .font(Typo.mono(11)).foregroundColor(Theme.textSecondary)
-            .padding(.horizontal, 12).frame(height: 30)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            Rectangle().fill(Theme.hairline).frame(width: 1, height: 16)
+            HeaderButton(symbol: "power", help: "Quit Claude Sessions Monitor", action: onQuit)
+                .keyboardShortcut("q", modifiers: .command)
+                .padding(.horizontal, 5)
         }
-        .buttonStyle(.plain)
         .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
     }
 }
