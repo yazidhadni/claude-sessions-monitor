@@ -29,7 +29,7 @@ swiftc "${OPT[@]}" -target "$TARGET" -I "$OUT" -L "$OUT" -lCSMCore \
 
 echo "• ClaudeSessionsMonitor.app"
 swiftc "${OPT[@]}" -target "$TARGET" -parse-as-library -I "$OUT" -L "$OUT" -lCSMCore \
-    -framework AppKit -framework SwiftUI -framework UserNotifications \
+    -framework AppKit -framework SwiftUI -framework UserNotifications -framework ServiceManagement \
     Sources/CSMApp/*.swift -o "$OUT/ClaudeSessionsMonitor"
 Scripts/bundle-app.sh "$OUT"
 

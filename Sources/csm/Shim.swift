@@ -71,6 +71,8 @@ final class PTYSession {
     private var socketPath = ""
     private var stdinOpen = true
     private var screen = Screen(rows: 40, cols: 120)
+    /// This session's record for restore after a restart.
+    private var keeper: RecordKeeper?
     private var clients: [Int32: Data] = [:]
 
     // For the exit log: what happened just before the session ended.
@@ -132,6 +134,7 @@ final class PTYSession {
         socketPath = Paths.shimSocket(claudePid: child)
         listenFd = UnixSocket.listen(path: socketPath) ?? -1
         ExitLog.sweepStaleSockets()
+        keeper = RecordKeeper(claudePid: child, args: args)
 
         loop()
     }
@@ -165,6 +168,7 @@ final class PTYSession {
             runScheduled()
             tickModeSwitch()
             tickPendingConfirm()
+            keeper?.tick(screen: screen)
         }
     }
 
@@ -307,6 +311,9 @@ final class PTYSession {
         if !signalsReceived.isEmpty { parts.append("wrapper received \(signalsReceived.joined(separator: ", "))") }
         if let d = stdinClosedAt { parts.append("terminal input closed \(ago(d))") }
         if let a = lastAppAction { parts.append("last app action: \(a.op) \(ago(a.at))") }
+        if let record = keeper?.finish(status: status, signals: signalsReceived, terminalClosed: stdinClosedAt != nil) {
+            parts.append(record)
+        }
         ExitLog.append(parts.joined(separator: "  "))
     }
 

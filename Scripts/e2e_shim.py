@@ -6,7 +6,8 @@ CSM_ROOT points inside build/, nothing is installed, ~/.zshrc and ~/.claude/sett
   (E2E_CONFIG=release to test the release build)
 
 Checks: TUI passthrough, screen analysis, mode switch from outside, /rename, hook events, clean exit.
---prompt also checks a real permission prompt answered from outside (needs network).
+--prompt also checks a real permission prompt answered from outside (needs network), then reopens that
+session with the restore command (same id, name and mode) and closes its "tab" (SIGHUP).
 """
 import json
 import os
@@ -47,6 +48,9 @@ def setup():
     os.makedirs(os.path.join(CSM_ROOT, "bin"), mode=0o700)
     os.makedirs(os.path.join(CSM_ROOT, "run"), mode=0o700)
     shutil.copy(os.path.join(BUILD, "csm"), os.path.join(CSM_ROOT, "bin", "csm"))
+    # The restore command runs the shim by its absolute path, `$CSM_ROOT/bin/claude`.
+    shutil.copy(os.path.join(BUILD, "csm"), os.path.join(CSM_ROOT, "bin", "claude"))
+    os.chmod(os.path.join(CSM_ROOT, "bin", "claude"), 0o755)
     os.makedirs(TEST_BIN, exist_ok=True)
     link = os.path.join(TEST_BIN, "claude")
     if os.path.lexists(link):
@@ -98,11 +102,13 @@ def app_socket_listener(events):
 
 
 class Terminal:
-    def __init__(self, env, args):
+    def __init__(self, env, args, shell_command=None):
         self.out = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(WORKDIR)
+            if shell_command:  # typed into a fresh tab, like a restore does
+                os.execve("/bin/zsh", ["zsh", "-f", "-c", shell_command], env)
             os.execve(os.path.join(TEST_BIN, "claude"), ["claude"] + args, env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 
@@ -120,7 +126,10 @@ class Terminal:
                 self.out += data
 
     def send(self, data):
-        os.write(self.fd, data)
+        try:
+            os.write(self.fd, data)
+        except OSError:  # the session already ended and closed the PTY
+            pass
 
 
 def csm(env, *args):
@@ -145,6 +154,65 @@ def wait_for(predicate, seconds, term):
     return None
 
 
+def records():
+    """The shims' open-session records (restore after a restart), by session id."""
+    d = os.path.join(CSM_ROOT, "open")
+    out = {}
+    for f in os.listdir(d) if os.path.isdir(d) else []:
+        try:
+            r = json.load(open(os.path.join(d, f)))
+        except (OSError, ValueError):
+            continue
+        out[r["session"]["sessionId"]] = r
+    return out
+
+
+def restore_check(env, events, session_id, name):
+    """Reopen the ended session the way the app does after a restart, then close its tab."""
+    print("• restore: reopen the session with the restore command")
+    run_dir = os.path.join(CSM_ROOT, "run")
+    code, command = csm(env, "restore-command", session_id, WORKDIR, "plan")
+    script = command.strip().split(" ", 1)[-1]
+    body = open(script).read() if os.path.exists(script) else ""
+    check(code == 0 and command.startswith("/bin/zsh ") and f"--resume {session_id} --permission-mode plan" in body,
+          f"restore script written, launch line: {command.strip()}")
+    before = set(os.listdir(run_dir))
+    term = Terminal(env, [], shell_command=command.strip())
+    sock = wait_for(lambda: next((f for f in os.listdir(run_dir) if f.startswith("shim-") and f not in before), None), 20, term)
+    check(sock is not None, "reopened session runs through the shim")
+    if not sock:
+        os.kill(term.pid, 9)
+        return
+    pid = int(sock[len("shim-"):-len(".sock")])
+    registry = os.path.expanduser(f"~/.claude/sessions/{pid}.json")
+    entry = wait_for(lambda: os.path.exists(registry) and json.load(open(registry)), 20, term) or {}
+    check(entry.get("sessionId") == session_id, f"same session id after resume: {entry.get('sessionId')}")
+    got = wait_for(lambda: json.load(open(registry)).get("name") == name, 15, term)
+    check(got is not None, f"name kept after resume: {json.load(open(registry)).get('name')!r} (expected {name})")
+    st = wait_for(lambda: (lambda s: s if s.get("mode") == "plan" else None)(state(env, pid)), 20, term) or {}
+    check(st.get("mode") == "plan", f"reopened in the saved mode (plan): {state(env, pid).get('mode')}")
+
+    rec = wait_for(lambda: (lambda r: r if r and r["session"].get("mode") == "plan" else None)(records().get(session_id)), 10, term)
+    check(rec is not None, f"reopened session keeps a record (mode plan): {records().get(session_id)}")
+
+    print("• restore: closing the tab keeps the record, and a restart would offer it")
+    os.close(term.fd)  # the terminal goes away: the session gets SIGHUP, like a tab closed or Terminal quitting
+    rec = None
+    for _ in range(40):
+        time.sleep(0.25)
+        rec = (lambda r: r if r and r["session"].get("endedAt") else None)(records().get(session_id))
+        if rec:
+            break
+    check(rec is not None, f"record kept with an end time after SIGHUP: {records().get(session_id)}")
+    code, out = csm({**env, "CSM_LOGIN_ID": "e2e-next-login"}, "doctor")
+    line = next((l for l in out.splitlines() if "restore" in l), "")
+    check("offer now: 1" in line, f"after a (pretend) restart it is offered: {line.strip()}")
+    try:
+        os.waitpid(term.pid, 0)
+    except ChildProcessError:
+        pass
+
+
 def main():
     with_prompt = "--prompt" in sys.argv
     env = setup()
@@ -161,6 +229,7 @@ def main():
     pid = int(sock[len("shim-"):-len(".sock")])
     registry = os.path.expanduser(f"~/.claude/sessions/{pid}.json")
     check(wait_for(lambda: os.path.exists(registry), 20, term) is not None, f"real claude registered (pid {pid})")
+    session_id = wait_for(lambda: json.load(open(registry)).get("sessionId"), 10, term)
 
     st = wait_for(lambda: (lambda s: s if s.get("inputText") is not None else None)(state(env, pid)), 30, term) or {}
     check(st.get("inputText") == "" or st.get("inputText") is not None, f"input box seen: {st.get('inputText')!r}")
@@ -282,6 +351,11 @@ def main():
         check(wait_for(lambda: "Which size? → Large" in csm(env, "screen", str(pid))[1], 20, term) is not None,
               "answers submitted to Claude")
 
+    print("• open-session record kept by the shim")
+    rec = wait_for(lambda: records().get(session_id), 10, term)
+    check(rec is not None and rec["session"]["cwd"] == WORKDIR and rec["claudePid"] == pid,
+          f"record written for the running session: {rec and rec['session']}")
+
     print("• hook events reached the app socket")
     wait_for(lambda: any(e.get("event") == "SessionStart" for e in events), 5, term)
     kinds = sorted({e.get("event") for e in events})
@@ -290,8 +364,12 @@ def main():
 
     print("• app view of the wrapped session")
     app = os.path.join(BUILD, "app.noindex", "ClaudeSessionsMonitor.app", "Contents", "MacOS", "ClaudeSessionsMonitor")
-    p = subprocess.run([app, "--dump"], env={**env, "CSM_DUMP_SECONDS": "2"}, capture_output=True, text=True, timeout=20)
-    row = next((l for l in p.stdout.splitlines() if l.startswith(f"{pid}\t")), "")
+    # Keep reading the terminal meanwhile, like a real one: with nobody draining the PTY, Claude's redraws fill
+    # its buffer, the shim blocks writing them and can't answer the app (seen as wrapped=false).
+    p = subprocess.Popen([app, "--dump"], env={**env, "CSM_DUMP_SECONDS": "2"}, stdout=subprocess.PIPE, text=True)
+    while p.poll() is None:
+        term.pump(0.2)
+    row = next((l for l in p.stdout.read().splitlines() if l.startswith(f"{pid}\t")), "")
     check("wrapped=true" in row, f"app sees session as controllable: {row}")
     check("mode=default" in row, "app shows the session's mode")
     check(f"\t{name}\t" in row, "app shows the renamed session name")
@@ -321,6 +399,10 @@ def main():
         os.waitpid(term.pid, 0)
         check(False, "shim did not exit after repeated Ctrl-C; force-killed")
     check(not os.path.exists(os.path.join(run_dir, sock)), "control socket removed")
+    check(session_id not in records(), "Ctrl-C ×2 is a deliberate end: record removed (not offered after a restart)")
+
+    if with_prompt:
+        restore_check(env, events, session_id, name)
     stop.set()
 
     failed = [label for ok, label in results if not ok]

@@ -4,7 +4,7 @@ import Foundation
 /// Touch points (all reversible by `csm uninstall`):
 ///   ~/.claude-sessions-monitor/   our binaries, sockets, hook settings
 ///   ~/.zshrc                      one marked block prepending our bin dir to PATH
-///   ~/Applications/ClaudeSessionsMonitor.app
+///   ~/Applications/ClaudeSessionsMonitor.app (and its "Open at login" item, set by the app itself)
 /// Claude Code itself and ~/.claude/settings.json are never modified.
 enum Install {
     static let beginMarker = "# >>> claude-sessions-monitor >>>"
@@ -77,6 +77,14 @@ enum Install {
         }
         let app = "\(Paths.appInstallDir)/\(Paths.appName)"
         if fm.fileExists(atPath: app) {
+            // Its "Open at login" entry belongs to the app: only the app itself can remove it.
+            let unregister = Process()
+            unregister.executableURL = URL(fileURLWithPath: "\(app)/Contents/MacOS/ClaudeSessionsMonitor")
+            unregister.arguments = ["--unregister-login"]
+            if (try? unregister.run()) != nil {
+                unregister.waitUntilExit()
+                print("✓ removed the login item")
+            }
             try? fm.removeItem(atPath: app)
             print("✓ removed \(app)")
         }

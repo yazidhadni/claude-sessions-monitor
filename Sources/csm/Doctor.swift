@@ -13,6 +13,8 @@ enum Doctor {
         let appUp = UnixSocket.connect(path: Paths.appSocket, timeoutMs: 200).map { close($0); return true } ?? false
         report("app listening", Paths.appSocket, ok: appUp)
 
+        restoreStatus()
+
         let sessions = Registry.load()
         print("\nLive sessions: \(sessions.count)")
         for s in sessions {
@@ -28,6 +30,33 @@ enum Doctor {
             }
             print(line)
         }
+    }
+
+    /// Restore after restart: the shims' records and what the app would offer now (read-only).
+    static func restoreStatus() {
+        let login = Restore.currentLoginId()
+        let records = OpenRecords.load().map(\.record)
+        let mine = records.filter { $0.loginId == login }
+        let open = mine.filter { $0.session.endedAt == nil }.count
+        let live = Set(Registry.load().map(\.sessionId))
+        let dry = OpenRecords.collectOffer(liveIds: live, currentLoginId: login, dryRun: true)
+        report("restore", "\(open) open records (this login) · \(mine.count - open) recently ended · "
+            + "\(records.count - mine.count) from a previous login · offer now: \(dry.offer?.sessions.count ?? 0)", ok: true)
+        for line in dry.report { print("  \(line)") }
+    }
+
+    static func restoreCommand(args: [String]) {
+        guard args.count >= 2 else {
+            print("usage: csm restore-command <session-id> <cwd> [mode]   (writes the restore script, prints the line to type)")
+            exit(2)
+        }
+        let mode = args.count > 2 ? PermissionMode(hookValue: args[2]) : nil
+        let s = SavedSession(sessionId: args[0], cwd: args[1], mode: mode)
+        guard let prepared = Restore.prepare(s) else {
+            print("refused: invalid session id or control characters in the folder")
+            exit(1)
+        }
+        print(prepared.line)
     }
 
     static func dumpScreen(args: [String]) {

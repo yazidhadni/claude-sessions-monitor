@@ -6,6 +6,11 @@ import SwiftUI
 @main
 enum Main {
     static func main() {
+        // Before the single-instance check: `csm uninstall` runs it while the app may be up.
+        if CommandLine.arguments.contains("--unregister-login") {
+            LoginItem.unregister()
+            exit(0)
+        }
         if CommandLine.arguments.contains("--dump") { dump() }
         if let i = CommandLine.arguments.firstIndex(of: "--render"), i + 1 < CommandLine.arguments.count {
             DesignSnapshot.render(to: CommandLine.arguments[i + 1])
@@ -26,7 +31,8 @@ extension Main {
     /// Headless check: print what the panel would show after a few seconds, then exit.
     static func dump() -> Never {
         let store = SessionStore()
-        store.start()
+        // Never take the app socket from a running app (its hook events would stop until it restarts).
+        store.start(listenForHooks: !HookListener.otherInstanceRunning())
         RunLoop.main.run(until: Date().addingTimeInterval(Double(ProcessInfo.processInfo.environment["CSM_DUMP_SECONDS"] ?? "3") ?? 3))
         for s in store.sessions {
             var line = "\(s.entry.pid)\t\(s.name)\t\(s.phase)\tmode=\(s.mode?.rawValue ?? "?")\twrapped=\(s.wrapped)"
@@ -138,8 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .sink { [weak self] _ in self?.sessionsChanged() }
             .store(in: &cancellables)
 
+        store.notifier.onShowRestore = { [weak self] in
+            guard let self, !self.popover.isShown else { return }
+            self.showPopover()
+        }
+
         store.notifier.requestPermission()
-        store.start()
+        store.start(persistRestore: true)
+        LoginItem.applyAtLaunch()
         updateStatusItem()
     }
 
@@ -156,6 +168,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onTop.target = self
             onTop.state = keepOnTop ? .on : .off
             menu.addItem(onTop)
+            if LoginItem.eligible {
+                let login = NSMenuItem(title: "Open at login", action: #selector(toggleOpenAtLogin), keyEquivalent: "")
+                login.target = self
+                login.state = LoginItem.isOn ? .on : .off
+                menu.addItem(login)
+            }
             menu.addItem(.separator())
             menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
             statusItem.menu = menu
@@ -204,6 +222,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func hideWindow() {
         panel.orderOut(nil)
         windowOpen = false
+    }
+
+    @objc private func toggleOpenAtLogin() {
+        LoginItem.set(!LoginItem.isOn)
     }
 
     @objc private func toggleKeepOnTop() {

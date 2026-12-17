@@ -24,6 +24,8 @@ case "screen":
     Doctor.dumpScreen(args: Array(args.dropFirst()))
 case "ctl":
     Doctor.control(args: Array(args.dropFirst()))
+case "restore-command":
+    Doctor.restoreCommand(args: Array(args.dropFirst()))
 default:
     print("""
     csm — claude-sessions-monitor helper
@@ -36,6 +38,7 @@ default:
       csm ctl <claude-pid> answer <n> | cancel | rename <name>
       csm ctl <claude-pid> answertext <n> <text>   # the option's "Type something." entry
       csm ctl <claude-pid> raw <text>              # debug: send raw keys, no guard
+      csm restore-command <session-id> <cwd> [mode]   # write a restore script, print the line a new tab types
       csm hook                       hook handler (called by Claude Code)
 
     When invoked as `claude`, csm wraps the real Claude Code in a PTY.

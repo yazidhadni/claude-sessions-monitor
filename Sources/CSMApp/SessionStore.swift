@@ -58,6 +58,17 @@ struct Session: Identifiable, Equatable {
 /// Merges Claude's registry, hook events and shim screen state into `sessions`.
 final class SessionStore: ObservableObject {
     @Published private(set) var sessions: [Session] = []
+    /// Sessions open before the last restart / logout, offered for reopening.
+    @Published private(set) var restoreOffer: [SavedSession] = []
+    /// Per offered session: why it didn't reopen.
+    @Published private(set) var restoreErrors: [String: String] = [:]
+    /// Offered sessions waiting for their tab (the reopen queue can wait on Terminal starting or the Automation
+    /// prompt): no timeout, never queued twice.
+    @Published private(set) var restoreQueued: Set<String> = []
+    /// Offered sessions whose tab opened (id → when): cleared when they show up live, "didn't start" after 30 s.
+    @Published private(set) var restoring: [String: Date] = [:]
+    /// When the current offer was made (it expires after `Restore.offerLifetime`).
+    private var offerCreatedAt: Double = 0
 
     private var hookState: [String: HookState] = [:]
     private var pendingNames: [String: String] = PendingNames.load()
@@ -66,6 +77,12 @@ final class SessionStore: ObservableObject {
     private var timer: Timer?
     private let shimQueue = DispatchQueue(label: "csm.shim", attributes: .concurrent)
     let notifier = Notifier()
+
+    // Restore after restart. Only the instance owning the app socket uses the records and the offer file
+    // (`--dump` doesn't). The shims keep the records; the app only reads, offers and cleans up.
+    private var persistRestore = false
+    private var lastSweep: Date = .distantPast
+    static let restoreStartTimeout: TimeInterval = 30
 
     struct HookState {
         var mode: PermissionMode?
@@ -83,12 +100,22 @@ final class SessionStore: ObservableObject {
         sessions = preview
     }
 
-    func start() {
+    /// `persistRestore`: this instance owns the restore files (the menu-bar app, not `--dump`).
+    /// `listenForHooks`: false when another instance owns the app socket (listening would take it over).
+    func start(persistRestore: Bool = false, listenForHooks: Bool = true) {
         notifier.onAnswer = { [weak self] pid, title, option, text in
             self?.answerFromNotification(pid: pid, expectTitle: title, option: option, text: text)
         }
-        HookListener.start { [weak self] event in
-            DispatchQueue.main.async { self?.apply(event) }
+        notifier.onRestoreAll = { [weak self] in
+            guard let self else { return }
+            self.restore(ids: Set(self.restoreOffer.map(\.id)))
+        }
+        self.persistRestore = persistRestore
+        if persistRestore { loadRestoreState() }
+        if listenForHooks {
+            HookListener.start { [weak self] event in
+                DispatchQueue.main.async { self?.apply(event) }
+            }
         }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.refresh() }
@@ -200,6 +227,99 @@ final class SessionStore: ObservableObject {
             liveIds.contains(id) || (state.lastEventAt.map { Date().timeIntervalSince($0) < 60 } ?? false)
         }
         if sessions != next { sessions = next }
+        trackForRestore(next)
+    }
+
+    // MARK: - Restore after restart
+
+    /// At launch: offer what previous logins left open (the shims' records), whether or not this app was
+    /// running when the Mac shut down.
+    private func loadRestoreState() {
+        JSONFile.remove(Paths.legacyOpenSessions)  // first version's app-side snapshot
+        let now = Date().timeIntervalSince1970
+        let live = Set(Registry.load().map(\.sessionId))
+        // Announced only when something new is offered (not again for an offer already pending).
+        let alreadyPending = Set(JSONFile.load(RestoreOffer.self, from: Paths.restoreOffer)
+            .flatMap { now - $0.createdAt < Restore.offerLifetime ? $0.sessions.map(\.sessionId) : nil } ?? [])
+        let offer = OpenRecords.collectOffer(now: now, liveIds: live).offer
+        restoreOffer = offer?.sessions.filter { !live.contains($0.sessionId) } ?? []
+        offerCreatedAt = offer?.createdAt ?? now
+        saveOffer()
+        Restore.sweepScripts()
+        if restoreOffer.contains(where: { !alreadyPending.contains($0.sessionId) }) { notifier.postRestoreOffer(restoreOffer) }
+    }
+
+    private func trackForRestore(_ current: [Session]) {
+        let now = Date()
+        let liveIds = Set(current.map(\.id))
+
+        // Offer: sessions back (reopened here or by hand) leave it; reopenings that never started get an error.
+        if !restoreOffer.isEmpty || !restoring.isEmpty {
+            let before = restoreOffer
+            restoreOffer.removeAll { liveIds.contains($0.sessionId) }
+            restoreQueued.subtract(liveIds)
+            for (id, since) in restoring {
+                if liveIds.contains(id) {
+                    restoring[id] = nil
+                } else if now.timeIntervalSince(since) > Self.restoreStartTimeout {
+                    restoring[id] = nil
+                    restoreErrors[id] = "Didn't start: see its terminal tab"
+                }
+            }
+            if restoreOffer != before { offerChanged() }
+        }
+
+        // Records of tabs closed during this login (the shims sweep too, while any session runs).
+        if persistRestore, now.timeIntervalSince(lastSweep) > OpenRecords.sweepInterval {
+            lastSweep = now
+            OpenRecords.sweep(currentLoginId: Restore.currentLoginId(), now: now.timeIntervalSince1970)
+        }
+    }
+
+    /// Reopen offered sessions, oldest first so the most recent ends up in front.
+    func restore(ids: Set<String>) {
+        let picked = restoreOffer
+            .filter { ids.contains($0.sessionId) && !restoreQueued.contains($0.sessionId) && restoring[$0.sessionId] == nil }
+            .sorted { $0.lastUsed < $1.lastUsed }
+        guard !picked.isEmpty else { return }
+        for s in picked {
+            restoreQueued.insert(s.sessionId)
+            restoreErrors[s.sessionId] = nil
+            // A rename typed in the app but not applied before the restart: applied once it's back.
+            if s.renamePending, let name = s.name { pendingNames[s.sessionId] = name }
+        }
+        PendingNames.save(pendingNames)
+        notifier.clearRestoreOffer()
+        Reopen.open(picked) { [weak self] id, error in
+            guard let self, self.restoreQueued.remove(id) != nil else { return }  // already back (or dismissed)
+            if let error {
+                self.restoreErrors[id] = error
+            } else {
+                self.restoring[id] = Date()  // the "didn't start" clock runs from the tab opening
+            }
+        }
+    }
+
+    func dismissRestore() {
+        restoreOffer = []
+        restoreErrors = [:]
+        restoreQueued = []
+        offerChanged()
+    }
+
+    private func offerChanged() {
+        restoreErrors = restoreErrors.filter { id, _ in restoreOffer.contains { $0.sessionId == id } }
+        if restoreOffer.isEmpty { notifier.clearRestoreOffer() }
+        saveOffer()
+    }
+
+    private func saveOffer() {
+        guard persistRestore else { return }
+        if restoreOffer.isEmpty {
+            JSONFile.remove(Paths.restoreOffer)
+        } else {
+            JSONFile.save(RestoreOffer(createdAt: offerCreatedAt, sessions: restoreOffer), to: Paths.restoreOffer)
+        }
     }
 
     // MARK: - Actions
@@ -284,7 +404,8 @@ final class SessionStore: ObservableObject {
             }
         }
         let live = Set(current.map(\.id))
-        let stale = pendingNames.keys.filter { !live.contains($0) }
+        // Names of sessions being reopened are kept until they show up.
+        let stale = pendingNames.keys.filter { !live.contains($0) && restoring[$0] == nil && !restoreQueued.contains($0) }
         if !stale.isEmpty {
             stale.forEach { pendingNames[$0] = nil }
             PendingNames.save(pendingNames)
@@ -312,28 +433,6 @@ enum Activity {
         }
         guard let target, !target.isEmpty else { return verb }
         return "\(verb) \(target)"
-    }
-}
-
-/// Names typed in the app that Claude hasn't applied yet (`/rename` pending).
-enum PendingNames {
-    static func load() -> [String: String] {
-        guard let data = FileManager.default.contents(atPath: Paths.pendingNames),
-              let names = try? JSONDecoder().decode([String: String].self, from: data)
-        else { return [:] }
-        return names
-    }
-
-    static func save(_ names: [String: String]) {
-        Paths.ensureDirectories()
-        if let data = try? JSONEncoder().encode(names) {
-            FileManager.default.createFile(atPath: Paths.pendingNames, contents: data, attributes: [.posixPermissions: 0o600])
-        }
-    }
-
-    static func sanitize(_ raw: String) -> String {
-        let cleaned = raw.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
-        return String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespaces).prefix(60).description
     }
 }
 

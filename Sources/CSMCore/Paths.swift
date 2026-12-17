@@ -14,6 +14,12 @@ public enum Paths {
     public static let hookSettings = "\(root)/hook-settings.json"
     public static let config = "\(root)/config.json"
     public static let pendingNames = "\(root)/pending-names.json"
+    /// One record per open wrapped session, kept by its shim (restore after a restart).
+    public static let openRecords = "\(root)/open"
+    /// Written by the first version of restore (app-side snapshot); removed at app start.
+    public static let legacyOpenSessions = "\(root)/open-sessions.json"
+    /// Sessions offered for restore after a restart, until restored or dismissed.
+    public static let restoreOffer = "\(root)/restore-offer.json"
 
     /// Socket the app listens on for hook events.
     public static let appSocket = "\(run)/app.sock"
@@ -26,6 +32,8 @@ public enum Paths {
     /// Claude Code's live session registry (read-only).
     public static let claudeSessions = "\(home)/.claude/sessions"
     public static let claudeUserSettings = "\(home)/.claude/settings.json"
+    /// Claude Code's transcripts, one folder per project (read-only, only checked for existence).
+    public static let claudeProjects = "\(home)/.claude/projects"
 
     public static let zshrc = "\(home)/.zshrc"
     public static let appInstallDir = "\(home)/Applications"
@@ -34,7 +42,7 @@ public enum Paths {
     /// Create our private directories with owner-only permissions.
     public static func ensureDirectories() {
         let fm = FileManager.default
-        for dir in [root, bin, run] {
+        for dir in [root, bin, run, openRecords] {
             try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             chmod(dir, 0o700)
         }

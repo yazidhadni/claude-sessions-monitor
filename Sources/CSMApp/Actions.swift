@@ -12,8 +12,7 @@ enum Jump {
         let chain = [ProcessTree.facts(claudePid)].compactMap { $0 } + ProcessTree.ancestors(of: claudePid)
         // Wrapped sessions run on the shim's private PTY: the tab's tty is the shell's.
         let tty = chain.first { shells.contains($0.name) && $0.tty != nil }?.tty
-        let appPath = chain.lazy.compactMap { ProcessTree.executablePath($0.pid) }.compactMap(appBundlePath).first
-
+        let appPath = ProcessTree.hostAppPath(of: claudePid)
         let app = (appPath as NSString?)?.lastPathComponent
         switch app {
         case "Terminal.app", "iTerm.app":
@@ -26,12 +25,6 @@ enum Jump {
             NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: appPath), configuration: NSWorkspace.OpenConfiguration())
             return nil
         }
-    }
-
-    /// "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/..." → outermost .app
-    static func appBundlePath(_ executable: String) -> String? {
-        guard let range = executable.range(of: ".app/") else { return nil }
-        return String(executable[..<range.lowerBound]) + ".app"
     }
 
     static func terminalScript(tty: String) -> String {
@@ -82,6 +75,121 @@ enum Jump {
     }
 }
 
+/// Reopen sessions from a restore offer, each in a new terminal tab running `claude --resume`.
+/// Runs on one serial background queue through `/usr/bin/osascript` (NSAppleScript is main-thread only, and at
+/// login Terminal may still be starting or the Automation prompt may be up: the UI must not wait on that).
+enum Reopen {
+    private static let queue = DispatchQueue(label: "csm.reopen")
+    /// Gap between two sessions: Claude starts (and their MCP servers) don't all pile up at once.
+    static let spacing: TimeInterval = 1.0
+
+    /// Opens `sessions` in order; `done(id, error)` is called on the main queue right after each one's tab opened
+    /// (error nil) or failed.
+    static func open(_ sessions: [SavedSession], shim: String = Paths.claudeShim,
+                     done: @escaping (String, String?) -> Void) {
+        queue.async {
+            for (i, s) in sessions.enumerated() {
+                if i > 0 { Thread.sleep(forTimeInterval: spacing) }
+                let error = openOne(s, shim: shim)
+                DispatchQueue.main.async { done(s.sessionId, error) }
+            }
+        }
+    }
+
+    private static func openOne(_ s: SavedSession, shim: String) -> String? {
+        guard let prepared = Restore.prepare(s, shim: shim) else { return "Can't reopen this folder safely" }
+        let error: String?
+        switch s.terminal {
+        case .terminal:
+            let running = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Terminal").isEmpty
+            error = osascript(terminalScript(line: prepared.line, terminalRunning: running), appName: "Terminal")
+        case .iterm:
+            let running = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecode.iterm2").isEmpty
+            error = osascript(iTermScript(line: prepared.line, itermRunning: running), appName: "iTerm")
+        }
+        if error != nil { unlink(prepared.path) }  // never typed anywhere
+        return error
+    }
+
+    /// Terminal opens a window when it launches: the first line goes into it instead of opening a second one.
+    static func terminalScript(line: String, terminalRunning: Bool) -> String {
+        let literal = Restore.appleScriptLiteral(line)
+        if terminalRunning {
+            return """
+            tell application "Terminal"
+                do script \(literal)
+                activate
+            end tell
+            """
+        }
+        return """
+        tell application "Terminal"
+            activate
+            repeat 50 times
+                if (count of windows) > 0 then exit repeat
+                delay 0.1
+            end repeat
+            if (count of windows) > 0 then
+                do script \(literal) in window 1
+            else
+                do script \(literal)
+            end if
+        end tell
+        """
+    }
+
+    /// iTerm: a tab in the front window, a new window when there is none (or none is front, e.g. hotkey-only).
+    /// When iTerm just launched, its own first window is used instead of opening another.
+    static func iTermScript(line: String, itermRunning: Bool) -> String {
+        let literal = Restore.appleScriptLiteral(line)
+        let wait = itermRunning ? "" : """
+            repeat 50 times
+                if (count of windows) > 0 then exit repeat
+                delay 0.1
+            end repeat
+            if (count of windows) > 0 then
+                tell current session of current window to write text \(literal)
+                return
+            end if
+
+        """
+        return """
+        tell application "iTerm2"
+            activate
+        \(wait)    set w to current window
+            if w is missing value then
+                set w to (create window with default profile)
+                tell current session of w to write text \(literal)
+            else
+                tell w to set t to (create tab with default profile)
+                tell current session of t to write text \(literal)
+            end if
+        end tell
+        """
+    }
+
+    /// Run a script with `osascript`; a user-facing error on failure.
+    static func osascript(_ source: String, appName: String) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        let input = Pipe(), errors = Pipe()
+        p.standardInput = input
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = errors
+        do { try p.run() } catch { return "Couldn't run osascript" }
+        input.fileHandleForWriting.write(Data(source.utf8))
+        try? input.fileHandleForWriting.close()
+        let stderr = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        guard p.terminationStatus != 0 else { return nil }
+        NSLog("claude-sessions-monitor: reopen in \(appName) failed: \(stderr)")
+        if stderr.contains("-1743") {
+            return "Allow control of \(appName): System Settings › Privacy & Security › Automation"
+        }
+        return "Couldn't open a \(appName) tab"
+    }
+}
+
 /// macOS notifications on state transitions. Click → jump to the session.
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private var stuckNotified: Set<String> = []
@@ -91,6 +199,40 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        updateCategories()
+    }
+
+    /// Restore offer: the notification's own click opens the list, its button restores everything.
+    var onShowRestore: (() -> Void)?
+    var onRestoreAll: (() -> Void)?
+    static let restoreId = "restore-offer"
+    private static let restoreAllAction = "restore-all"
+    private static let restoreCategory = UNNotificationCategory(
+        identifier: "restore",
+        actions: [UNNotificationAction(identifier: restoreAllAction, title: "Restore all", options: [])],
+        intentIdentifiers: [], options: [])
+
+    /// Every category at once: `setNotificationCategories` replaces the whole set.
+    private func updateCategories() {
+        UNUserNotificationCenter.current().setNotificationCategories(Set(approvalCategories.values).union([Self.restoreCategory]))
+    }
+
+    func postRestoreOffer(_ sessions: [SavedSession]) {
+        guard !sessions.isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "↺ \(sessions.count) session\(sessions.count == 1 ? " was" : "s were") open before restart"
+        let names = sessions.prefix(3).map(\.displayName).joined(separator: ", ")
+        content.body = sessions.count > 3 ? "\(names) and \(sessions.count - 3) more" : names
+        content.sound = .default
+        content.categoryIdentifier = Self.restoreCategory.identifier
+        let request = UNNotificationRequest(identifier: Self.restoreId, content: content, trigger: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { UNUserNotificationCenter.current().add(request) }
+    }
+
+    func clearRestoreOffer() {
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [Self.restoreId])
+        center.removePendingNotificationRequests(withIdentifiers: [Self.restoreId])
     }
 
     /// Answer a prompt from a notification button: (claude pid, prompt title it was built from, option, typed text).
@@ -165,7 +307,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             let category = UNNotificationCategory(identifier: "approval-\(s.id)-\(UUID().uuidString)", actions: actions,
                                                   intentIdentifiers: [], options: [])
             approvalCategories[s.id] = category
-            center.setNotificationCategories(Set(approvalCategories.values))
+            updateCategories()
             content.categoryIdentifier = category.identifier
             content.userInfo["menuTitle"] = menu.title
         }
@@ -180,9 +322,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: [Self.approvalId(sessionId)])
         center.removePendingNotificationRequests(withIdentifiers: [Self.approvalId(sessionId)])
-        if approvalCategories.removeValue(forKey: sessionId) != nil {
-            center.setNotificationCategories(Set(approvalCategories.values))
-        }
+        if approvalCategories.removeValue(forKey: sessionId) != nil { updateCategories() }
     }
 
     private static func approvalId(_ sessionId: String) -> String { "approval-\(sessionId)" }
@@ -196,7 +336,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
         let action = response.actionIdentifier
-        if let pid = (info["pid"] as? Int).map(Int32.init) {
+        if response.notification.request.identifier == Self.restoreId {
+            DispatchQueue.main.async { [weak self] in
+                if action == Self.restoreAllAction { self?.onRestoreAll?() }
+                else if action == UNNotificationDefaultActionIdentifier { self?.onShowRestore?() }
+            }
+        } else if let pid = (info["pid"] as? Int).map(Int32.init) {
             if action == UNNotificationDefaultActionIdentifier {
                 DispatchQueue.main.async { Jump.toSession(pid: pid) }
             } else if action.hasPrefix("opt-"), let option = Int(action.dropFirst(4)), let title = info["menuTitle"] as? String {

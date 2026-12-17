@@ -26,6 +26,16 @@ public enum ProcessTree {
         return ProcessFacts(pid: pid, ppid: info.kp_eproc.e_ppid, name: name, tty: tty)
     }
 
+    /// When a process started (seconds since 1970).
+    public static func startTime(_ pid: Int32) -> Double? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let tv = info.kp_proc.p_starttime
+        return Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000
+    }
+
     /// Ancestors from the parent upwards (stops at launchd).
     public static func ancestors(of pid: Int32, limit: Int = 20) -> [ProcessFacts] {
         var result: [ProcessFacts] = []
@@ -47,5 +57,17 @@ public enum ProcessTree {
         guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
         let pathBytes = buffer[4...].prefix(while: { $0 != 0 })
         return String(decoding: pathBytes, as: UTF8.self)
+    }
+
+    /// "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/..." → outermost .app
+    public static func appBundlePath(_ executable: String) -> String? {
+        guard let range = executable.range(of: ".app/") else { return nil }
+        return String(executable[..<range.lowerBound]) + ".app"
+    }
+
+    /// The app hosting a process (its terminal): the first ancestor (or itself) running from a `.app` bundle.
+    public static func hostAppPath(of pid: Int32) -> String? {
+        let chain = [facts(pid)].compactMap { $0 } + ancestors(of: pid)
+        return chain.lazy.compactMap { executablePath($0.pid) }.compactMap(appBundlePath).first
     }
 }

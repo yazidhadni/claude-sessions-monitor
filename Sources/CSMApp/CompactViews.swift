@@ -29,8 +29,9 @@ struct CompactListView: View {
             SpectrumBar(sessions: store.sessions)
                 .padding(.horizontal, 8)
                 .padding(.bottom, 6)
+            RestoreBanner(store: store)
             if store.sessions.isEmpty {
-                EmptyState().frame(height: 150)
+                EmptyState().frame(height: store.restoreOffer.isEmpty ? 150 : 90)
             } else if snapshot {
                 list
             } else {

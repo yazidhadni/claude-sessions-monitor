@@ -44,15 +44,16 @@ Update: `git pull && Scripts/install.sh`. Sessions already open keep the old ver
 
 | Path | What |
 |---|---|
-| `~/.claude-sessions-monitor/` | `csm` binary, `claude` (a copy of `csm`, not a symlink: VS Code names terminal tabs after the binary), sockets, hook settings, `exits.log` |
+| `~/.claude-sessions-monitor/` | `csm` binary, `claude` (a copy of `csm`, not a symlink: VS Code names terminal tabs after the binary), sockets, hook settings, `exits.log`, open-session records for restore |
 | `~/.zshrc` | one marked block putting `~/.claude-sessions-monitor/bin` first in `PATH` |
 | `~/Applications/ClaudeSessionsMonitor.app` | the menu-bar app |
+| Login items (System Settings › General) | "Open at login" for the app, so it can offer to restore sessions after a restart (switched on once at first launch; toggle in the right-click menu, never re-added after you remove it) |
 
 **Claude Code is never modified**: not its binary, not `~/.claude/settings.json`. Claude's session registry
 (`~/.claude/sessions/*.json`) is only read. The app never opens your project folders (no macOS
 "access Desktop/Documents" prompt): the git branch shown on a card is read by the hook, inside your terminal.
 
-Uninstall: `~/.claude-sessions-monitor/bin/csm uninstall` (removes all three).
+Uninstall: `~/.claude-sessions-monitor/bin/csm uninstall` (removes all of these).
 Bypass for one session: `CSM_DISABLE=1 claude`, or run `/opt/homebrew/bin/claude` directly.
 
 ## How it works
@@ -82,12 +83,38 @@ Bypass for one session: `CSM_DISABLE=1 claude`, or run `/opt/homebrew/bin/claude
   are open with their buttons (press 1–4 or click); click any other line for its branch, folder, mode and
   rename. It closes after your last answer and gives focus back to the app you were in. The ⏻ button at
   the bottom (or ⌘Q while it's open) quits the app.
-- **Right click** — open the full window (the larger card view), keep it on top, quit.
+- **Right click** — open the full window (the larger card view), keep it on top, open at login, quit.
 - **Notifications** — needs approval, finished, no activity for 10 min. Click → jump. An approval
   notification also has the prompt's options as buttons (and a reply field for questions): hover the banner,
   or set the app to *Alerts* in System Settings › Notifications so it stays until you answer. The buttons are
   checked like the panel's: if you already answered or the question changed, nothing is typed and a
   "Not sent" notification says why. Answered prompts remove their notification.
+
+### Restore after a restart
+
+Shutting down, restarting or logging out ends every Claude session, idle ones included. Each wrapped session's
+own wrapper keeps a small record while it is open (`~/.claude-sessions-monitor/open/`: id, folder, name, mode,
+terminal) and deletes it only when you end the session yourself. Whatever a restart left behind, the app offers
+back at the next login, the way a browser offers to restore its tabs: a notification ("↺ 6 sessions were open
+before restart", with *Restore all*) and a banner at the top of the list with a checklist. Nothing reopens
+without you. It works whether or not the app was running when the Mac went down.
+
+- Each ticked session reopens in a new tab running `claude --resume <id>` in its folder, through the monitor
+  (the tab runs a one-shot script from `~/.claude-sessions-monitor/run/`, so no shell has to parse the folder name),
+  so it can be controlled as before. Terminal.app and iTerm tabs reopen in the same app; sessions from VS Code's
+  terminal (or any other) reopen in Terminal.app. Sessions in the VS Code extension panel aren't offered.
+- Name and mode come back. A session in bypass mode reopens in **Manual**: bypass is never re-granted on its own.
+- Not offered: sessions you ended yourself (Claude exited on its own: `/exit`, Ctrl-C twice, `/logout`), tabs
+  closed a couple of minutes or more before the restart (cleaned up while the app or any other session runs), sessions where nothing was sent yet (no conversation to
+  resume), and sessions used again afterwards (e.g. a cancelled shutdown). After `/clear` the new conversation is
+  the one offered. Sleep/wake isn't a restart.
+- Only sessions started through the monitor are covered (`claude` in a terminal, after installing): a session
+  started before an update keeps the wrapper it started with, so restart its tab once to cover it.
+- What doesn't come back: a tool call that was running, a pending approval, background shells and agents.
+  The conversation does, and Claude sees it was interrupted.
+- Terminal and iTerm may also reopen their own (empty) windows at login, next to the restored tabs.
+- If a folder no longer exists (a deleted worktree), its tab shows the `cd` error. The app never checks your
+  project folders itself (no macOS folder-access prompt).
 
 ### Controls and their safety checks
 
@@ -110,7 +137,13 @@ so an abrupt end never leaves mouse coordinates typed into your shell.
 csm doctor                    # PATH, real claude, app socket, live sessions and what the monitor sees
 csm screen <claude-pid>       # what a wrapped session's screen looks like to the monitor
 csm ctl <claude-pid> mode plan | answer 1 | answertext 4 <text> | cancel | rename <name> | raw <keys>
+csm restore-command <session-id> <folder> [mode]   # write a restore script, print the line a new tab types
 ```
+
+**Restore not offered after a restart?** `csm doctor` shows the open-session records and what would be offered
+now, with the reason for anything left out (read-only). Each session's `exits.log` line says whether its record
+was kept or removed, and the app logs a `restore:` line with what it offered at launch. The app offers at
+launch, so keep *Open at login* on (or open it after logging in).
 
 **A session stopped on its own?** Each wrapped session writes one line to `~/.claude-sessions-monitor/exits.log`
 when it ends:

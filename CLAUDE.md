@@ -34,6 +34,17 @@ build/release/csm install --app build/release/app.noindex/ClaudeSessionsMonitor.
   version; only sessions started afterwards use the new one.
 - The app icon is drawn by `Scripts/make-icon.swift` (run from the repo root); `Resources/AppIcon.icns` is committed.
 
+## Restore after restart
+
+Each shim keeps `open/<login hash>-<claude pid>.json` (`RecordKeeper`, `OpenRecords`) while its session is open and
+deletes it only on a deliberate end (`Restore.isDeliberateEnd`: Claude exited by itself, no signal to the wrapper,
+terminal still there). The app only reads: at launch `OpenRecords.collectOffer` turns other logins' records into the
+offer (saved first, records deleted after) and logs a `restore:` line. Login id = `kern.bootsessionuuid` + audit
+session; tests pretend a restart with `CSM_LOGIN_ID`. `csm doctor` shows a dry run. `e2e_shim.py --prompt` checks
+the record lifecycle (written, removed on Ctrl-C ×2, kept on SIGHUP, offered after a pretend restart) and that
+`csm restore-command` resumes the same id, name and mode.
+Don't test the AppleScript reopen against the user's real Terminal while they work without asking.
+
 ## After a Claude Code update
 
 Screen detection relies on undocumented TUI text. After an update run `csm doctor` and the e2e tests.
@@ -50,5 +61,7 @@ received, terminal closed, last app action). `wrapper vanished without cleanup` 
 
 SIGPIPE was the cause of sessions dying silently (its default action killed the wrapper, and Claude with it).
 Since 2026-12-06 the wrapper catches it and logs `wrapper got SIGPIPE (ignored, session kept)`: zero sessions
-lost since. Its source is still unknown: it hits every open wrapper in the same second, which points to the
-app side (quit, relaunch or refresh) rather than Claude. Crash reports: `~/Library/Logs/DiagnosticReports/` (`ClaudeSessionsMonitor-*.ips`, `claude-*.ips`).
+lost since. Its source is still unknown: it hits every open wrapper in the same second. Ruled out (2026-12-17):
+the app quitting or relaunching (8 times in a row with none), and the shim's sockets (they set `SO_NOSIGPIPE`,
+which macOS honors for `write()`; the log lines also lack "write to … failed", so not the terminal or PTY either).
+None at all since 2026-12-16 22:47. Crash reports: `~/Library/Logs/DiagnosticReports/` (`ClaudeSessionsMonitor-*.ips`, `claude-*.ips`).

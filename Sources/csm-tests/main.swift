@@ -170,9 +170,11 @@ do {
     FileManager.default.createFile(atPath: "\(dir)/\(me).json", contents: Data(json.utf8))
     FileManager.default.createFile(atPath: "\(dir)/999999.json", contents: Data(#"{"pid":999999,"sessionId":"dead"}"#.utf8))
     FileManager.default.createFile(atPath: "\(dir)/junk.json", contents: Data("not json".utf8))
-    let entries = Registry.load(directory: dir)
+    let entries = Registry.load(directory: dir, bootTime: 1794647700)
     check(entries.count == 1 && entries.first?.sessionId == "s1", "only live, valid entries: \(entries.map(\.sessionId))")
     check(entries.first?.registryStatus == .waiting, "status parsed")
+    // Left by a hard power-off: started before this boot, its pid now belongs to another process.
+    check(Registry.load(directory: dir, bootTime: 1794647800).isEmpty, "entry started before boot is a ghost")
     try? FileManager.default.removeItem(atPath: dir)
 }
 
@@ -322,6 +324,198 @@ do {
     let r = review.map(ApprovalActions.forMenu) ?? []
     check(r.map(\.title) == ["Submit answers", "Cancel"] && r.map(\.destructive) == [false, true],
           "review step: \(r)")
+}
+
+// MARK: Restore after restart
+
+do {
+    let a = "11111111-1111-1111-1111-111111111111"
+    let b = "22222222-2222-2222-2222-222222222222"
+    let c = "33333333-3333-3333-3333-333333333333"
+    func saved(_ id: String, lastUsed: Double = 0, endedAt: Double? = nil, mode: PermissionMode? = nil) -> SavedSession {
+        SavedSession(sessionId: id, cwd: "/tmp/webshop-ui", name: "demo", mode: mode, lastUsed: lastUsed, endedAt: endedAt)
+    }
+    // Deliberate end: Claude exited by itself, no signal to the wrapper, terminal still there.
+    let exit0: Int32 = 0, exit1: Int32 = 1 << 8, killedHup: Int32 = SIGHUP
+    check(Restore.isDeliberateEnd(status: exit0, signals: [], terminalClosed: false), "/exit or Ctrl-C ×2 → deliberate")
+    check(Restore.isDeliberateEnd(status: exit1, signals: [], terminalClosed: false), "Claude exiting with an error → deliberate too")
+    check(!Restore.isDeliberateEnd(status: 129 << 8, signals: ["SIGHUP (1)"], terminalClosed: true), "restart / tab closed → kept")
+    check(!Restore.isDeliberateEnd(status: exit0, signals: ["SIGTERM (15)"], terminalClosed: false), "SIGTERM → kept")
+    check(!Restore.isDeliberateEnd(status: exit0, signals: [], terminalClosed: true), "terminal gone → kept")
+    check(!Restore.isDeliberateEnd(status: killedHup, signals: [], terminalClosed: false), "killed by a signal → kept")
+    check(!Restore.isDeliberateEnd(status: nil, signals: [], terminalClosed: false), "wrapper error → kept")
+
+    // Offer from the shims' records.
+    let all: (String) -> Double? = { _ in 1000 }  // transcripts last written at the shutdown
+    func rec(_ id: String, login: String = "old/1", pid: Int32 = 100, heartbeat: Double = 1000, endedAt: Double? = nil,
+             lastUsed: Double = 0, mode: PermissionMode? = nil) -> OpenRecord {
+        OpenRecord(loginId: login, shimPid: pid, claudePid: pid + 1, heartbeat: heartbeat,
+                   session: saved(id, lastUsed: lastUsed, endedAt: endedAt, mode: mode))
+    }
+    func offer(_ records: [OpenRecord], live: Set<String> = [], names: [String: String] = [:],
+               transcript: (String) -> Double? = all, now: Double = 2000) -> [String] {
+        Restore.offer(records: records, currentLoginId: "new/1", liveIds: live, pendingNames: names,
+                      transcriptModified: transcript, now: now).map(\.sessionId)
+    }
+    let shutdown = [rec(a, pid: 100, endedAt: 1000, lastUsed: 1), rec(b, pid: 110, endedAt: 1001, lastUsed: 2)]
+    check(offer(shutdown) == [b, a], "previous login's sessions killed by the restart → offered, most recent first")
+    check(Restore.offer(records: shutdown, currentLoginId: "old/1", liveIds: [], pendingNames: [:],
+                        transcriptModified: all, now: 2000).isEmpty, "same login (sleep/wake, app relaunch) → nothing")
+    check(offer([rec(a, heartbeat: 950), rec(b, heartbeat: 990)]).count == 2,
+          "forced power-off: no end time, recent heartbeats → offered")
+    check(offer([rec(a, endedAt: 600), rec(b, endedAt: 1000)]) == [b], "tab closed minutes before the restart → not offered")
+    check(offer([rec(a, heartbeat: 700), rec(b, endedAt: 1000)]) == [b], "wrapper died long before (stale heartbeat) → not offered")
+    check(offer(shutdown, live: [a]) == [b], "already running again → not offered")
+    check(offer(shutdown, transcript: { $0 == a ? 1000 : nil }) == [a], "nothing ever sent (no transcript) → not offered")
+    check(offer(shutdown, transcript: { $0 == a ? 1000 + Restore.usedAfterSlack + 60 : 1000 }) == [b],
+          "transcript written long after that login ended → not offered")
+    check(offer(shutdown, now: 1001 + Restore.offerLifetime + 1).isEmpty, "login older than the offer lifetime → dropped")
+    check(offer([rec("", endedAt: 1000), rec(b, endedAt: 1000)]) == [b], "no session id yet → ignored")
+    let dup = [rec(a, pid: 100, endedAt: 1000, lastUsed: 5, mode: .plan), rec(a, pid: 200, endedAt: 1000, lastUsed: 9, mode: .auto)]
+    let merged = Restore.offer(records: dup, currentLoginId: "new/1", liveIds: [], pendingNames: [:], transcriptModified: all, now: 2000)
+    check(merged.count == 1 && merged.first?.mode == .auto, "same id in two processes → once, the most recent")
+    let renamed = Restore.offer(records: shutdown, currentLoginId: "new/1", liveIds: [], pendingNames: [a: "new-name"],
+                                transcriptModified: all, now: 2000).first { $0.sessionId == a }
+    check(renamed?.name == "new-name" && renamed?.renamePending == true, "rename typed in the app, not applied yet → kept")
+    check(offer(shutdown + [rec(c, login: "older/1", pid: 120, endedAt: 900)]).sorted() == [a, b, c].sorted(),
+          "each previous login judged on its own end")
+
+    // Record files: per login and pid, collected after a restart, swept within a login.
+    let dir = NSTemporaryDirectory() + "csm-records-test-\(getpid())"
+    let offerFile = dir + "/offer.json"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    check(OpenRecords.path(loginId: "old/1", claudePid: 7, directory: dir) != OpenRecords.path(loginId: "new/1", claudePid: 7, directory: dir),
+          "same pid in another login → another file")
+    for r in shutdown + [rec(c, login: "new/1", pid: 300, endedAt: 1000)] { OpenRecords.write(r, directory: dir) }
+    let filePerms = (try? FileManager.default.attributesOfItem(atPath: OpenRecords.path(loginId: "old/1", claudePid: 101, directory: dir)))?[.posixPermissions] as? Int
+    check(filePerms == 0o600, "record file is owner-only: \(String(filePerms ?? 0, radix: 8))")
+    check(OpenRecords.load(directory: dir).count == 3, "records load")
+    let dry = OpenRecords.collectOffer(now: 2000, liveIds: [], currentLoginId: "new/1", directory: dir, offerPath: offerFile,
+                                       pendingNames: [:], transcriptModified: all, dryRun: true, log: { _ in })
+    check(dry.offer?.sessions.map(\.sessionId) == [b, a], "dry run computes the offer: \(String(describing: dry.offer))")
+    check(OpenRecords.load(directory: dir).count == 3 && !FileManager.default.fileExists(atPath: offerFile), "dry run touches nothing")
+    check(dry.report.first?.contains("2 of 2") == true, "report explains: \(dry.report)")
+    let real = OpenRecords.collectOffer(now: 2000, liveIds: [], currentLoginId: "new/1", directory: dir, offerPath: offerFile,
+                                        pendingNames: [:], transcriptModified: all, log: { _ in })
+    check(JSONFile.load(RestoreOffer.self, from: offerFile)?.sessions.map(\.sessionId) == real.offer?.sessions.map(\.sessionId),
+          "offer saved")
+    check(OpenRecords.load(directory: dir).map(\.record.session.sessionId) == [c], "previous login's records consumed, this login's kept")
+    OpenRecords.sweep(currentLoginId: "new/1", now: 1000 + Restore.endedGrace - 1, directory: dir, isAlive: { _ in false })
+    check(OpenRecords.load(directory: dir).count == 1, "just-closed tab kept a moment (a restart may follow)")
+    OpenRecords.sweep(currentLoginId: "new/1", now: 2000, directory: dir, isAlive: { _ in true })
+    check(OpenRecords.load(directory: dir).count == 1, "wrapper still alive → kept")
+    OpenRecords.sweep(currentLoginId: "new/1", now: 2000, directory: dir, isAlive: { _ in false })
+    check(OpenRecords.load(directory: dir).isEmpty, "tab closed during this login → swept")
+    OpenRecords.write(rec(a, login: "old/1", endedAt: 1000), directory: dir)
+    OpenRecords.sweep(currentLoginId: "new/1", now: 9999, directory: dir, isAlive: { _ in false })
+    check(OpenRecords.load(directory: dir).count == 1, "sweep never touches another login's records")
+    // The offer can't be saved → the records stay for next time.
+    OpenRecords.write(rec(b, login: "old/1", pid: 130, endedAt: 1000), directory: dir)
+    _ = OpenRecords.collectOffer(now: 2000, liveIds: [], currentLoginId: "new/1", directory: dir,
+                                 offerPath: "/nonexistent-csm-dir/offer.json", pendingNames: [:], transcriptModified: all, log: { _ in })
+    check(OpenRecords.load(directory: dir).count == 2, "offer not saved → records not deleted")
+    try? FileManager.default.removeItem(atPath: dir)
+
+    // A wrapper counts as alive only if its pid runs a process started before its last heartbeat.
+    let me = OpenRecord(loginId: "l", shimPid: getpid(), claudePid: 0, heartbeat: Date().timeIntervalSince1970,
+                        session: saved(a))
+    check(OpenRecords.wrapperAlive(me), "running wrapper is alive")
+    var reused = me
+    reused.heartbeat = 1_000_000  // record far older than the process now holding that pid
+    check(!OpenRecords.wrapperAlive(reused), "pid reused by a newer process → not that wrapper")
+    var gone = me
+    gone.shimPid = 999_999
+    check(!OpenRecords.wrapperAlive(gone), "no such process → dead")
+
+    // Mode asked for on the command line.
+    check(Restore.requestedMode(args: ["--permission-mode", "plan"]) == .plan, "mode from args")
+    check(Restore.requestedMode(args: ["--permission-mode=acceptEdits"]) == .acceptEdits, "mode from args with =")
+    check(Restore.requestedMode(args: ["--dangerously-skip-permissions"]) == .bypassPermissions, "bypass from args")
+    check(Restore.requestedMode(args: ["-r"]) == nil, "no mode in args")
+
+    // Pending offers survive a second restart.
+    let pending = RestoreOffer(createdAt: 1000, sessions: [saved(a, lastUsed: 1)])
+    check(RestoreOffer.merged(pending: pending, new: [], now: 2000)?.sessions.map(\.sessionId) == [a], "pending kept when nothing new")
+    check(RestoreOffer.merged(pending: pending, new: [saved(b, lastUsed: 5)], now: 2000)?.sessions.map(\.sessionId) == [b, a],
+          "new candidates merged in")
+    check(RestoreOffer.merged(pending: pending, new: [], now: 1000 + Restore.offerLifetime + 1) == nil, "old offer expires")
+    check(RestoreOffer.merged(pending: nil, new: [], now: 1) == nil, "nothing → no offer")
+
+    // Modes.
+    check(Restore.cliMode(.manual) == "manual" && Restore.cliMode(.plan) == "plan" && Restore.cliMode(.acceptEdits) == "acceptEdits",
+          "CLI mode names")
+    check(saved(a, mode: .bypassPermissions).restoredMode == .manual, "bypass reopens in manual")
+    check(Restore.script(for: saved(a), shim: "/x/claude")?.contains("--permission-mode") == false, "unknown mode → no flag")
+    check(Restore.script(for: saved(a, mode: .bypassPermissions), shim: "/x/claude")?.contains("--permission-mode manual") == true,
+          "bypass → --permission-mode manual")
+
+    // Quoting: really run it the way a tab does — the launch line typed into the user's shell (zsh, bash, sh,
+    // fish when installed), which runs the restore script — against a fake shim printing its folder and arguments.
+    let sandbox = NSTemporaryDirectory() + "csm-quote-test-\(getpid())"
+    let shim = "\(sandbox)/my tools/claude"
+    try? FileManager.default.createDirectory(atPath: "\(sandbox)/my tools", withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(atPath: "\(sandbox)/run dir", withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: shim, contents: Data("#!/bin/sh\npwd -P\nfor a in \"$@\"; do echo \"$a\"; done\n".utf8),
+                                   attributes: [.posixPermissions: 0o755])
+    func run(_ shell: String, _ command: String) -> [String] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: shell)
+        p.arguments = ["-c", command]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
+        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .split(separator: "\n").map(String.init)
+    }
+    var resolved = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let realSandbox = realpath(sandbox, &resolved) != nil ? String(cString: resolved) : sandbox
+    let shells = ["/bin/zsh", "/bin/bash", "/bin/sh", "/opt/homebrew/bin/fish", "/usr/local/bin/fish"]
+        .filter { FileManager.default.isExecutableFile(atPath: $0) }
+    for name in ["web shop", "it's", "say \"hi\"", "back\\slash", "it\\'s", "$HOME `x` $(id)", "café-日本", "-dash"] {
+        try? FileManager.default.createDirectory(atPath: "\(sandbox)/\(name)", withIntermediateDirectories: true)
+        let s = SavedSession(sessionId: a, cwd: "\(sandbox)/\(name)", mode: .plan)
+        for shell in shells {
+            guard let prepared = Restore.prepare(s, shim: shim, directory: "\(sandbox)/run dir") else {
+                check(false, "refused \(name)"); continue
+            }
+            let got = run(shell, prepared.line)
+            check(got == ["\(realSandbox)/\(name)", "--resume", a, "--permission-mode", "plan"],
+                  "\(shell) runs the shim in \(name): \(got)")
+            check(!FileManager.default.fileExists(atPath: prepared.path), "restore script removes itself")
+        }
+    }
+    let scriptPerms = Restore.prepare(saved(a), shim: shim, directory: "\(sandbox)/run dir").flatMap {
+        (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.posixPermissions] as? Int
+    }
+    check(scriptPerms == 0o600, "restore script is owner-only: \(String(scriptPerms ?? 0, radix: 8))")
+    Restore.sweepScripts(directory: "\(sandbox)/run dir", olderThan: -1)
+    check((try? FileManager.default.contentsOfDirectory(atPath: "\(sandbox)/run dir"))?.isEmpty == true, "unused scripts swept")
+    try? FileManager.default.removeItem(atPath: sandbox)
+    check(Restore.launchLine(scriptPath: "/Users/o'brien/x.zsh") == nil, "launch line refuses quotes in its path")
+    check(Restore.launchLine(scriptPath: "/Users/me/.claude-sessions-monitor/run/restore-x.zsh")
+          == "/bin/zsh /Users/me/.claude-sessions-monitor/run/restore-x.zsh", "plain launch line")
+    check(Restore.script(for: SavedSession(sessionId: a, cwd: "/tmp/x\nrm -rf ~"), shim: "/x") == nil, "newline in folder refused")
+    check(Restore.script(for: SavedSession(sessionId: a, cwd: "/tmp/\u{1B}[2J"), shim: "/x") == nil, "escape in folder refused")
+    check(Restore.script(for: SavedSession(sessionId: "x; rm -rf ~", cwd: "/tmp"), shim: "/x") == nil, "odd session id refused")
+    check(Restore.appleScriptLiteral(#"a "b" \c"#) == #""a \"b\" \\c""#, "AppleScript literal")
+
+    // Terminal choice and transcript lookup.
+    check(TerminalKind(hostAppPath: "/Applications/iTerm.app") == .iterm, "iTerm stays iTerm")
+    check(TerminalKind(hostAppPath: "/Applications/Visual Studio Code.app") == .terminal, "VS Code → Terminal.app")
+    check(TerminalKind(hostAppPath: nil) == .terminal, "unknown → Terminal.app")
+    let projects = NSTemporaryDirectory() + "csm-projects-test-\(getpid())"
+    try? FileManager.default.createDirectory(atPath: "\(projects)/-tmp-webshop-ui", withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: "\(projects)/-tmp-webshop-ui/\(a).jsonl", contents: Data())
+    check(Restore.transcriptModified(sessionId: a, projectsDir: projects).map { abs($0 - Date().timeIntervalSince1970) < 60 } == true,
+          "transcript found in its project folder, with its write time")
+    check(Restore.transcriptModified(sessionId: b, projectsDir: projects) == nil, "missing transcript")
+    try? FileManager.default.removeItem(atPath: projects)
+
+    // Login id: stable within a login, never empty.
+    check(Restore.currentLoginId() == Restore.currentLoginId() && Restore.currentLoginId().contains("/"), "login id")
+    check(Restore.bootTime() > 1_600_000_000, "boot time")
 }
 
 print("\n\(passes) passed, \(failures) failed")

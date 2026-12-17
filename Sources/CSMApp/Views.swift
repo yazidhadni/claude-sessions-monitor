@@ -18,6 +18,7 @@ struct PanelView: View {
                 SpectrumBar(sessions: store.sessions)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 6)
+                RestoreBanner(store: store)
                 if store.sessions.isEmpty {
                     EmptyState().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if snapshot {

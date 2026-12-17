@@ -27,7 +27,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
-    <key>NSAppleEventsUsageDescription</key><string>Used to bring the right Terminal tab to the front when you click "Jump".</string>
+    <key>NSAppleEventsUsageDescription</key><string>Used to bring the right Terminal tab to the front when you click "Jump", and to reopen your sessions in new tabs after a restart.</string>
 </dict>
 </plist>
 PLIST
