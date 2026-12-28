@@ -66,8 +66,11 @@ public enum ProcessTree {
     }
 
     /// The app hosting a process (its terminal): the first ancestor (or itself) running from a `.app` bundle.
-    public static func hostAppPath(of pid: Int32) -> String? {
+    public static func hostAppPath(of pid: Int32) -> String? { hostApp(of: pid)?.path }
+
+    /// Same, with the pid of that process (the terminal app, or its helper hosting the terminal, as in VS Code).
+    public static func hostApp(of pid: Int32) -> (pid: Int32, path: String)? {
         let chain = [facts(pid)].compactMap { $0 } + ancestors(of: pid)
-        return chain.lazy.compactMap { executablePath($0.pid) }.compactMap(appBundlePath).first
+        return chain.lazy.compactMap { f in executablePath(f.pid).flatMap(appBundlePath).map { (f.pid, $0) } }.first
     }
 }

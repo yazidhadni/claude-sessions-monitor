@@ -39,9 +39,12 @@ build/release/csm install --app build/release/app.noindex/ClaudeSessionsMonitor.
 Each shim keeps `open/<login hash>-<claude pid>.json` (`RecordKeeper`, `OpenRecords`) while its session is open and
 deletes it only on a deliberate end (`Restore.isDeliberateEnd`: Claude exited by itself, no signal to the wrapper,
 terminal still there). The app only reads: at launch `OpenRecords.collectOffer` turns other logins' records into the
-offer (saved first, records deleted after) and logs a `restore:` line. Login id = `kern.bootsessionuuid` + audit
-session; tests pretend a restart with `CSM_LOGIN_ID`. `csm doctor` shows a dry run. `e2e_shim.py --prompt` checks
-the record lifecycle (written, removed on Ctrl-C ×2, kept on SIGHUP, offered after a pretend restart) and that
+offer (saved first, records deleted after) and logs a `restore:` line. Same login, terminal app gone (record's
+`terminalPid` + `terminalStarted` no longer running, wrapper dead): `sweep` keeps the record and the app collects
+it every `sweepInterval` too (Cmd+Q on Terminal without a restart). Login id = `kern.bootsessionuuid` + audit
+session; tests pretend a restart with `CSM_LOGIN_ID` and a terminal app with `CSM_TERMINAL_PID`. `csm doctor` shows a
+dry run. `e2e_shim.py --prompt` checks the record lifecycle (written, removed on Ctrl-C ×2, kept on SIGHUP, offered
+after a pretend restart or once the stand-in terminal is killed) and that
 `csm restore-command` resumes the same id, name and mode.
 Don't test the AppleScript reopen against the user's real Terminal while they work without asking.
 

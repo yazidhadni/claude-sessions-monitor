@@ -90,14 +90,20 @@ Bypass for one session: `CSM_DISABLE=1 claude`, or run `/opt/homebrew/bin/claude
   checked like the panel's: if you already answered or the question changed, nothing is typed and a
   "Not sent" notification says why. Answered prompts remove their notification.
 
-### Restore after a restart
+### Restore after a restart or a quit terminal
 
 Shutting down, restarting or logging out ends every Claude session, idle ones included. Each wrapped session's
 own wrapper keeps a small record while it is open (`~/.claude-sessions-monitor/open/`: id, folder, name, mode,
 terminal) and deletes it only when you end the session yourself. Whatever a restart left behind, the app offers
-back at the next login, the way a browser offers to restore its tabs: a notification ("↺ 6 sessions were open
-before restart", with *Restore all*) and a banner at the top of the list with a checklist. Nothing reopens
+back at the next login, the way a browser offers to restore its tabs: a notification ("↺ 6 sessions were left
+open", with *Restore all*) and a banner at the top of the list with a checklist. Nothing reopens
 without you. It works whether or not the app was running when the Mac went down.
+
+Quitting the terminal app itself (Cmd+Q on Terminal or iTerm, quitting VS Code, or a crash) is handled the same way,
+without a restart: each record notes the terminal app's pid and start time, and once that app is gone its sessions
+are offered as soon as their wrappers have exited (a few seconds): right away when you open the drop-down, within
+about 30 s otherwise (with a notification), or at the app's next launch if it wasn't running. Closing a tab or a window
+while the terminal app keeps running counts as closing those sessions on purpose: not offered.
 
 - Each ticked session reopens in a new tab running `claude --resume <id>` in its folder, through the monitor
   (the tab runs a one-shot script from `~/.claude-sessions-monitor/run/`, so no shell has to parse the folder name),
@@ -105,7 +111,7 @@ without you. It works whether or not the app was running when the Mac went down.
   terminal (or any other) reopen in Terminal.app. Sessions in the VS Code extension panel aren't offered.
 - Name and mode come back. A session in bypass mode reopens in **Manual**: bypass is never re-granted on its own.
 - Not offered: sessions you ended yourself (Claude exited on its own: `/exit`, Ctrl-C twice, `/logout`), tabs
-  closed a couple of minutes or more before the restart (cleaned up while the app or any other session runs), sessions where nothing was sent yet (no conversation to
+  closed while their terminal app kept running, tabs closed a couple of minutes or more before the restart (cleaned up while the app or any other session runs), sessions where nothing was sent yet (no conversation to
   resume), and sessions used again afterwards (e.g. a cancelled shutdown). After `/clear` the new conversation is
   the one offered. Sleep/wake isn't a restart.
 - Only sessions started through the monitor are covered (`claude` in a terminal, after installing): a session
@@ -140,10 +146,11 @@ csm ctl <claude-pid> mode plan | answer 1 | answertext 4 <text> | cancel | renam
 csm restore-command <session-id> <folder> [mode]   # write a restore script, print the line a new tab types
 ```
 
-**Restore not offered after a restart?** `csm doctor` shows the open-session records and what would be offered
+**Restore not offered after a restart or a quit terminal?** `csm doctor` shows the open-session records and what would be offered
 now, with the reason for anything left out (read-only). Each session's `exits.log` line says whether its record
-was kept or removed, and the app logs a `restore:` line with what it offered at launch. The app offers at
-launch, so keep *Open at login* on (or open it after logging in).
+was kept or removed, and the app logs a `restore:` line with what it offered (at launch, and whenever it finds
+sessions of a quit terminal). After a restart the app offers at launch, so keep *Open at login* on (or open it
+after logging in).
 
 **A session stopped on its own?** Each wrapped session writes one line to `~/.claude-sessions-monitor/exits.log`
 when it ends:

@@ -177,11 +177,15 @@ def restore_check(env, events, session_id, name):
     check(code == 0 and command.startswith("/bin/zsh ") and f"--resume {session_id} --permission-mode plan" in body,
           f"restore script written, launch line: {command.strip()}")
     before = set(os.listdir(run_dir))
-    term = Terminal(env, [], shell_command=command.strip())
+    # A stand-in for the terminal app: quitting it (killing this process) is what makes the session restorable
+    # within the same login.
+    fake_terminal = subprocess.Popen(["/bin/sleep", "600"])
+    term = Terminal({**env, "CSM_TERMINAL_PID": str(fake_terminal.pid)}, [], shell_command=command.strip())
     sock = wait_for(lambda: next((f for f in os.listdir(run_dir) if f.startswith("shim-") and f not in before), None), 20, term)
     check(sock is not None, "reopened session runs through the shim")
     if not sock:
         os.kill(term.pid, 9)
+        fake_terminal.kill()
         return
     pid = int(sock[len("shim-"):-len(".sock")])
     registry = os.path.expanduser(f"~/.claude/sessions/{pid}.json")
@@ -204,9 +208,21 @@ def restore_check(env, events, session_id, name):
         if rec:
             break
     check(rec is not None, f"record kept with an end time after SIGHUP: {records().get(session_id)}")
-    code, out = csm({**env, "CSM_LOGIN_ID": "e2e-next-login"}, "doctor")
-    line = next((l for l in out.splitlines() if "restore" in l), "")
-    check("offer now: 1" in line, f"after a (pretend) restart it is offered: {line.strip()}")
+    check(rec is not None and rec.get("terminalPid") == fake_terminal.pid and rec.get("terminalStarted"),
+          f"record knows its terminal app: {rec and (rec.get('terminalPid'), rec.get('terminalStarted'))}")
+
+    def doctor_line(extra=None):
+        _, out = csm({**env, **(extra or {})}, "doctor")
+        return next((l for l in out.splitlines() if "restore" in l), "").strip()
+    line = doctor_line()
+    check("offer now: 0" in line, f"terminal app still running (tab closed): not offered: {line}")
+    line = doctor_line({"CSM_LOGIN_ID": "e2e-next-login"})
+    check("offer now: 1" in line, f"after a (pretend) restart it is offered: {line}")
+    fake_terminal.kill()
+    fake_terminal.wait()
+    line = doctor_line()
+    check("offer now: 1" in line and "1 from a quit terminal" in line,
+          f"terminal app quit, same login (no restart): offered: {line}")
     try:
         os.waitpid(term.pid, 0)
     except ChildProcessError:

@@ -220,7 +220,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func postRestoreOffer(_ sessions: [SavedSession]) {
         guard !sessions.isEmpty else { return }
         let content = UNMutableNotificationContent()
-        content.title = "↺ \(sessions.count) session\(sessions.count == 1 ? " was" : "s were") open before restart"
+        content.title = "↺ \(sessions.count) session\(sessions.count == 1 ? " was" : "s were") left open"
         let names = sessions.prefix(3).map(\.displayName).joined(separator: ", ")
         content.body = sessions.count > 3 ? "\(names) and \(sessions.count - 3) more" : names
         content.sound = .default

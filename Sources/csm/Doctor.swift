@@ -38,10 +38,12 @@ enum Doctor {
         let records = OpenRecords.load().map(\.record)
         let mine = records.filter { $0.loginId == login }
         let open = mine.filter { $0.session.endedAt == nil }.count
+        let quit = mine.filter { !OpenRecords.wrapperAlive($0) && OpenRecords.terminalGone($0) }.count
         let live = Set(Registry.load().map(\.sessionId))
         let dry = OpenRecords.collectOffer(liveIds: live, currentLoginId: login, dryRun: true)
-        report("restore", "\(open) open records (this login) · \(mine.count - open) recently ended · "
-            + "\(records.count - mine.count) from a previous login · offer now: \(dry.offer?.sessions.count ?? 0)", ok: true)
+        report("restore", "\(open) open records (this login) · \(mine.count - open - quit) recently ended · "
+            + "\(quit) from a quit terminal · \(records.count - mine.count) from a previous login · "
+            + "offer now: \(dry.offer?.sessions.count ?? 0)", ok: true)
         for line in dry.report { print("  \(line)") }
     }
 

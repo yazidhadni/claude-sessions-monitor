@@ -1,7 +1,7 @@
 import CSMCore
 import SwiftUI
 
-/// "↺ 6 sessions open before restart  [Restore…] ✕" at the top of the drop-down and the full window.
+/// "↺ 6 sessions left open  [Restore…] ✕" at the top of the drop-down and the full window.
 /// Opens into a checklist (all ticked): Restore reopens the ticked ones in terminal tabs, Not now dismisses.
 struct RestoreBanner: View {
     @ObservedObject var store: SessionStore
@@ -30,7 +30,7 @@ struct RestoreBanner: View {
             .padding(.horizontal, 8).padding(.bottom, 6)
             .animation(.easeInOut(duration: 0.15), value: expanded)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("\(offer.count) sessions open before restart")
+            .accessibilityLabel("\(offer.count) sessions left open (restart or terminal quit)")
         }
     }
 
@@ -38,7 +38,7 @@ struct RestoreBanner: View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.counterclockwise")
                 .font(.system(size: 11, weight: .bold)).foregroundColor(Theme.cyan).frame(width: 14)
-            Text("\(offer.count) session\(offer.count == 1 ? "" : "s") open before restart")
+            Text("\(offer.count) session\(offer.count == 1 ? "" : "s") left open")
                 .font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.textPrimary).lineLimit(1)
             Spacer(minLength: 4)
             if !expanded {

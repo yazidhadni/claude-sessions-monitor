@@ -100,20 +100,25 @@ public enum Restore {
         return nil
     }
 
-    /// Sessions to offer: those still open when a previous login ended (restart, shutdown, logout, forced off),
-    /// from the shims' records. Pure.
-    /// - A login's last moment is its latest `endedAt ?? heartbeat`; records ended well before it don't count.
-    /// - Not running now, has a transcript, not written to after that login ended (`transcriptModified` is nil
+    /// Sessions to offer: those still open when a previous login ended (restart, shutdown, logout, forced off), or
+    /// when the terminal app hosting them went away during this login (`quitTerminal`: quit or crashed, its
+    /// wrapper dead), from the shims' records. Pure.
+    /// - Each ending (a login, or one terminal app instance) has a last moment, its latest `endedAt ?? heartbeat`;
+    ///   records ended well before it don't count (tabs closed earlier).
+    /// - Not running now, has a transcript, not written to after that ending (`transcriptModified` is nil
     ///   when there is none: nothing was ever sent, it can't be resumed).
     /// - One per session id (the most recently used), pending renames applied, most recent first.
     public static func offer(records: [OpenRecord], currentLoginId: String, liveIds: Set<String>,
                              pendingNames: [String: String], transcriptModified: (String) -> Double?,
-                             now: Double) -> [SavedSession] {
-        let previous = records.filter { $0.loginId != currentLoginId && !$0.session.sessionId.isEmpty }
-        let lastMoment = Dictionary(grouping: previous, by: \.loginId).mapValues { $0.map(\.lastSeen).max() ?? 0 }
+                             now: Double, quitTerminal: (OpenRecord) -> Bool = { _ in false }) -> [SavedSession] {
+        let ended = records.filter { r in
+            !r.session.sessionId.isEmpty && (r.loginId != currentLoginId || quitTerminal(r))
+        }
+        let lastMoment = Dictionary(grouping: ended, by: { ending($0, currentLoginId: currentLoginId) })
+            .mapValues { $0.map(\.lastSeen).max() ?? 0 }
         var byId: [String: SavedSession] = [:]
-        for r in previous {
-            let end = lastMoment[r.loginId] ?? 0
+        for r in ended {
+            let end = lastMoment[ending(r, currentLoginId: currentLoginId)] ?? 0
             guard now - end < offerLifetime, r.lastSeen >= end - (endedGrace + heartbeat) else { continue }
             var s = r.session
             guard !liveIds.contains(s.sessionId), let modified = transcriptModified(s.sessionId),
@@ -126,6 +131,12 @@ public enum Restore {
             byId[s.sessionId] = s
         }
         return mostRecentFirst(Array(byId.values))
+    }
+
+    /// What ended a record's session: its login, or (this login) its terminal app instance.
+    static func ending(_ r: OpenRecord, currentLoginId: String) -> String {
+        guard r.loginId == currentLoginId else { return r.loginId }
+        return "\(r.loginId) terminal \(r.terminalPid ?? 0)@\(Int(r.terminalStarted ?? 0))"
     }
 
     static func mostRecentFirst(_ sessions: [SavedSession]) -> [SavedSession] {

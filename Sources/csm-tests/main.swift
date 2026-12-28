@@ -427,6 +427,76 @@ do {
     gone.shimPid = 999_999
     check(!OpenRecords.wrapperAlive(gone), "no such process → dead")
 
+    // The terminal app: gone once its pid is free or runs a process started at another time.
+    var term = me
+    term.terminalPid = getpid()
+    term.terminalStarted = ProcessTree.startTime(getpid())
+    check(!OpenRecords.terminalGone(term), "terminal app still running → not gone")
+    term.terminalStarted = (term.terminalStarted ?? 0) - 3600
+    check(OpenRecords.terminalGone(term), "pid reused by another process → terminal gone")
+    term.terminalPid = 999_999
+    check(OpenRecords.terminalGone(term), "no such process → terminal gone")
+    check(!OpenRecords.terminalGone(me), "unknown terminal (older record) → never counted as gone")
+    let oldJSON = #"{"loginId":"l","shimPid":1,"claudePid":2,"heartbeat":3,"session":{"sessionId":"x","cwd":"/tmp","renamePending":false,"terminal":"terminal","lastUsed":0}}"#
+    check((try? JSONDecoder().decode(OpenRecord.self, from: Data(oldJSON.utf8)))?.terminalPid == nil,
+          "record from an older shim (no terminal fields) still decodes")
+
+    // Terminal app quit during this login (no restart): its sessions are offered too.
+    do {
+        func trec(_ id: String, pid: Int32, terminal: Int32 = 500, endedAt: Double, lastUsed: Double = 0) -> OpenRecord {
+            var r = rec(id, login: "new/1", pid: pid, endedAt: endedAt, lastUsed: lastUsed)
+            r.terminalPid = terminal
+            r.terminalStarted = 10
+            return r
+        }
+        let quitAll: (OpenRecord) -> Bool = { _ in true }
+        func tOffer(_ records: [OpenRecord], quit: @escaping (OpenRecord) -> Bool = quitAll, live: Set<String> = [],
+                    transcript: (String) -> Double? = all) -> [String] {
+            Restore.offer(records: records, currentLoginId: "new/1", liveIds: live, pendingNames: [:],
+                          transcriptModified: transcript, now: 2000, quitTerminal: quit).map(\.sessionId)
+        }
+        let quitSet = [trec(a, pid: 100, endedAt: 1000, lastUsed: 1), trec(b, pid: 110, endedAt: 1003, lastUsed: 2)]
+        check(tOffer(quitSet) == [b, a], "terminal quit → its sessions offered without a restart")
+        check(tOffer(quitSet, quit: { _ in false }).isEmpty, "terminal still running (tabs closed) → nothing")
+        check(tOffer([trec(a, pid: 100, endedAt: 500), trec(b, pid: 110, endedAt: 1000)]) == [b],
+              "tab closed long before the terminal quit → not offered")
+        check(tOffer([trec(a, pid: 100, terminal: 500, endedAt: 500), trec(b, pid: 110, terminal: 600, endedAt: 1000)],
+                     transcript: { $0 == a ? 500 : 1000 }).sorted()
+              == [a, b].sorted(), "two terminal apps quit at different times → each judged on its own end")
+        check(tOffer(quitSet, live: [a]) == [b], "resumed by hand → not offered")
+        check(tOffer(quitSet, transcript: { $0 == a ? 1000 + Restore.usedAfterSlack + 60 : 1000 }) == [b],
+              "used after the terminal quit → not offered")
+
+        // Files: swept unless the terminal is gone, then collected by the app.
+        let tdir = NSTemporaryDirectory() + "csm-quit-test-\(getpid())"
+        let tOfferFile = tdir + "/offer.json"
+        try? FileManager.default.createDirectory(atPath: tdir, withIntermediateDirectories: true)
+        for r in quitSet { OpenRecords.write(r, directory: tdir) }
+        OpenRecords.sweep(currentLoginId: "new/1", now: 2000, directory: tdir, isAlive: { _ in false }, terminalGone: { _ in true })
+        check(OpenRecords.load(directory: tdir).count == 2, "sweep keeps records whose terminal app is gone")
+        var lines: [String] = []
+        let none = OpenRecords.collectOffer(now: 2000, liveIds: [], currentLoginId: "new/1", directory: tdir, offerPath: tOfferFile,
+                                            pendingNames: [:], transcriptModified: all, isAlive: { _ in false },
+                                            terminalGone: { _ in false }, logEmpty: false, log: { lines.append($0) })
+        check(none.offer == nil && lines.isEmpty && OpenRecords.load(directory: tdir).count == 2,
+              "terminal still running → nothing collected, nothing logged (periodic call): \(lines)")
+        let alive = OpenRecords.collectOffer(now: 2000, liveIds: [], currentLoginId: "new/1", directory: tdir, offerPath: tOfferFile,
+                                             pendingNames: [:], transcriptModified: all, isAlive: { _ in true },
+                                             terminalGone: { _ in true }, logEmpty: false, log: { _ in })
+        check(alive.offer == nil, "wrapper still running (terminal quitting right now) → not yet")
+        let got = OpenRecords.collectOffer(now: 2000, liveIds: [], currentLoginId: "new/1", directory: tdir, offerPath: tOfferFile,
+                                           pendingNames: [:], transcriptModified: all, isAlive: { _ in false },
+                                           terminalGone: { _ in true }, logEmpty: false, log: { lines.append($0) })
+        check(got.offer?.sessions.map(\.sessionId) == [b, a], "terminal gone → offered: \(String(describing: got.offer))")
+        check(lines.first == "restore: 2 of 2 sessions from a quit terminal offered", "logged: \(lines)")
+        check(OpenRecords.load(directory: tdir).isEmpty && JSONFile.load(RestoreOffer.self, from: tOfferFile) != nil,
+              "records consumed once the offer is saved")
+        OpenRecords.write(trec(c, pid: 120, endedAt: 1000), directory: tdir)
+        OpenRecords.sweep(currentLoginId: "new/1", now: 2000, directory: tdir, isAlive: { _ in false }, terminalGone: { _ in false })
+        check(OpenRecords.load(directory: tdir).isEmpty, "terminal still running → closed tab swept as before")
+        try? FileManager.default.removeItem(atPath: tdir)
+    }
+
     // Mode asked for on the command line.
     check(Restore.requestedMode(args: ["--permission-mode", "plan"]) == .plan, "mode from args")
     check(Restore.requestedMode(args: ["--permission-mode=acceptEdits"]) == .acceptEdits, "mode from args with =")

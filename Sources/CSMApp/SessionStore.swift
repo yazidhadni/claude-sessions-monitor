@@ -58,7 +58,7 @@ struct Session: Identifiable, Equatable {
 /// Merges Claude's registry, hook events and shim screen state into `sessions`.
 final class SessionStore: ObservableObject {
     @Published private(set) var sessions: [Session] = []
-    /// Sessions open before the last restart / logout, offered for reopening.
+    /// Sessions open before the last restart / logout, or when their terminal app quit, offered for reopening.
     @Published private(set) var restoreOffer: [SavedSession] = []
     /// Per offered session: why it didn't reopen.
     @Published private(set) var restoreErrors: [String: String] = [:]
@@ -236,16 +236,35 @@ final class SessionStore: ObservableObject {
     /// running when the Mac shut down.
     private func loadRestoreState() {
         JSONFile.remove(Paths.legacyOpenSessions)  // first version's app-side snapshot
+        collectRestoreOffer(atLaunch: true)
+        Restore.sweepScripts()
+    }
+
+    /// Collect now (the drop-down is opening), so sessions of a terminal app quit seconds ago are already in it.
+    func refreshRestoreOffer() {
+        guard persistRestore else { return }
+        collectRestoreOffer(atLaunch: false)
+    }
+
+    /// Turn the records left by a previous login or a quit terminal app into the offer: at launch, on each sweep
+    /// tick (a terminal quit while the app runs shows up within about 30 s) and when the drop-down opens.
+    private func collectRestoreOffer(atLaunch: Bool) {
         let now = Date().timeIntervalSince1970
         let live = Set(Registry.load().map(\.sessionId))
         // Announced only when something new is offered (not again for an offer already pending).
-        let alreadyPending = Set(JSONFile.load(RestoreOffer.self, from: Paths.restoreOffer)
-            .flatMap { now - $0.createdAt < Restore.offerLifetime ? $0.sessions.map(\.sessionId) : nil } ?? [])
-        let offer = OpenRecords.collectOffer(now: now, liveIds: live).offer
-        restoreOffer = offer?.sessions.filter { !live.contains($0.sessionId) } ?? []
-        offerCreatedAt = offer?.createdAt ?? now
-        saveOffer()
-        Restore.sweepScripts()
+        let alreadyPending = atLaunch
+            ? Set(JSONFile.load(RestoreOffer.self, from: Paths.restoreOffer)
+                .flatMap { now - $0.createdAt < Restore.offerLifetime ? $0.sessions.map(\.sessionId) : nil } ?? [])
+            : Set(restoreOffer.map(\.sessionId))
+        guard let offer = OpenRecords.collectOffer(now: now, liveIds: live, logEmpty: atLaunch).offer else {
+            if atLaunch { restoreOffer = []; offerCreatedAt = now; saveOffer() }
+            return
+        }
+        let next = offer.sessions.filter { !live.contains($0.sessionId) }
+        guard atLaunch || next != restoreOffer else { return }
+        restoreOffer = next
+        offerCreatedAt = offer.createdAt
+        if atLaunch { saveOffer() } else { offerChanged() }
         if restoreOffer.contains(where: { !alreadyPending.contains($0.sessionId) }) { notifier.postRestoreOffer(restoreOffer) }
     }
 
@@ -269,9 +288,11 @@ final class SessionStore: ObservableObject {
             if restoreOffer != before { offerChanged() }
         }
 
-        // Records of tabs closed during this login (the shims sweep too, while any session runs).
+        // Sessions whose terminal app was quit join the offer; records of tabs closed during this login go
+        // (the shims sweep too, while any session runs).
         if persistRestore, now.timeIntervalSince(lastSweep) > OpenRecords.sweepInterval {
             lastSweep = now
+            collectRestoreOffer(atLaunch: false)
             OpenRecords.sweep(currentLoginId: Restore.currentLoginId(), now: now.timeIntervalSince1970)
         }
     }

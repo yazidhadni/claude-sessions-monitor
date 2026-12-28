@@ -3,7 +3,7 @@ import Foundation
 
 /// Keeps this session's `OpenRecord` while it's open (restore after a restart), from inside its own wrapper, so
 /// it doesn't depend on the menu-bar app being alive at shutdown. The record goes away only when the user ends
-/// the session; a restart, a closed tab or a crash leaves it behind with an end time.
+/// the session; a restart, a closed tab, a quit terminal or a crash leaves it behind with an end time.
 final class RecordKeeper {
     /// How often the registry and the screen are looked at.
     static let checkInterval: Double = 2
@@ -17,12 +17,18 @@ final class RecordKeeper {
     init(claudePid: pid_t, args: [String], now: Double = Date().timeIntervalSince1970) {
         let me = getpid()
         self.claudePid = claudePid
+        let host = ProcessTree.hostApp(of: me)
         let session = SavedSession(sessionId: "", cwd: FileManager.default.currentDirectoryPath,
                                    mode: Restore.requestedMode(args: args),  // until the screen shows one
-                                   terminal: TerminalKind(hostAppPath: ProcessTree.hostAppPath(of: me)),
+                                   terminal: TerminalKind(hostAppPath: host?.path),
                                    lastUsed: now * 1000)
+        // The terminal app instance: once it's gone (quit, crashed), the session is offered for restore.
+        // Tests stand in a process of their own with `CSM_TERMINAL_PID`.
+        let forced = ProcessInfo.processInfo.environment["CSM_TERMINAL_PID"].flatMap { Int32($0) }
+        let terminalPid = forced ?? host?.pid
         record = OpenRecord(loginId: Restore.currentLoginId(), shimPid: me, claudePid: claudePid, heartbeat: now,
-                            session: session)
+                            session: session, terminalPid: terminalPid,
+                            terminalStarted: terminalPid.flatMap(ProcessTree.startTime))
     }
 
     /// From the shim's loop: cheap unless a check is due.

@@ -36,3 +36,19 @@ support so the panel is usable without reaching for the mouse:
 - A visible focus ring/highlight on the focused card so it's clear where keyboard input goes.
 - Decide whether this requires the panel to become key (conflicts with the "never steals focus"
   design) or can work via a global hotkey while the panel is just frontmost.
+
+## Duplicate "Open at Login" entries
+
+System Settings → General → Login Items lists **ClaudeSessionsMonitor 3 times** (seen
+2026-12-24), although only one copy is installed (`~/Applications/ClaudeSessionsMonitor.app`).
+`LoginItem` already registers only the installed copy and only when `SMAppService.mainApp.status`
+isn't `.enabled`, so the duplicates likely come from reinstalls: `bundle-app.sh` re-signs ad hoc
+(`codesign --sign -`) on every build, so each install may look like a new app to Background Task
+Management and leave the old entry behind.
+
+To do:
+- Confirm the cause: `sfltool dumpbtm` lists every registered item with its path and signature.
+- Stop new duplicates on reinstall (e.g. `csm install` unregisters the old copy before replacing
+  it, or a stable signing identity instead of ad hoc).
+- Clean up existing stale entries without resetting the whole BTM database (`sfltool resetbtm`
+  wipes every app's login items).
